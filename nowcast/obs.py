@@ -34,6 +34,7 @@ import xarray as xr
 from .config import grid_lat, grid_lon
 
 MISSING_RETRY_S = 1800  # 下载失败（尚未发布等）后多久内不再重试
+AUTH_RETRY_S = 600      # 认证失败（没有令牌或令牌过期）后多久内不再请求
 SUBSET = dict(lat=slice(-1, 46), lon=slice(99, 146))
 
 _locks = {}
@@ -143,6 +144,15 @@ class LocalSource(ObsSource):
 class RemoteSource(ObsSource):
     """下载 → 转换为标准文件。失败时写 .missing 标记，MISSING_RETRY_S 内不再重试。"""
 
+    _auth_failed = (0.0, None)   # (时刻, 错误信息)：认证失败后 AUTH_RETRY_S 内不再请求（没有令牌时避免每次检验都请求登录页）
+
+    def auth_blocked(self):
+        t, msg = self._auth_failed
+        return msg if msg and time.time() - t < AUTH_RETRY_S else None
+
+    def note_auth_failure(self, msg):
+        self._auth_failed = (time.time(), msg)
+
     def headers(self):
         return {}
 
@@ -162,6 +172,9 @@ class RemoteSource(ObsSource):
         marker = std_path(self.obs_dir, self.name, key) + ".missing"
         if os.path.exists(marker) and time.time() - os.path.getmtime(marker) < MISSING_RETRY_S:
             return
+        if self.auth_blocked():
+            self.last_error = self.auth_blocked()
+            return
         os.makedirs(os.path.dirname(marker), exist_ok=True)
         url = self.url(key)
         fd, raw = tempfile.mkstemp(suffix=".download", dir=os.path.dirname(marker))
@@ -179,6 +192,7 @@ class RemoteSource(ObsSource):
             except urllib.error.HTTPError as e:
                 if e.code in (401, 403):
                     self.last_error = f"HTTP {e.code}：认证失败，请检查令牌（{self.auth_hint()}）"
+                    self.note_auth_failure(self.last_error)
                 else:
                     self.last_error = f"HTTP {e.code}（可能尚未发布）"
                     open(marker, "w").close()
@@ -262,6 +276,8 @@ class IMERGSource(RemoteSource):
             hit = self._listing.get(key)
             if hit and time.time() - hit[0] < max_age:
                 return hit[1]
+            if self.auth_blocked():
+                raise RuntimeError(self.auth_blocked())
             req = urllib.request.Request(self._dir_url(d), headers=self.headers())
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:
@@ -269,6 +285,8 @@ class IMERGSource(RemoteSource):
                         raise urllib.error.HTTPError(r.geturl(), 401, "redirected to login page", r.headers, None)
                     html = r.read().decode("utf-8", "replace")
             except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    self.note_auth_failure(f"HTTP {e.code}：认证失败，请检查令牌（{self.auth_hint()}）")
                 if e.code != 404:
                     raise
                 html = ""
