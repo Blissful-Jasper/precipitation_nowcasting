@@ -6,21 +6,18 @@ bin/hisd2/*.o
 bin/hisd2/hisd2netcdf
 
 # 运行时生成的数据与日志
-data/
-temp/
-temp_nc/
-model_input_nc/
-model_3hour_prediction/
-figure/
-obs/
-time_log/
-time_log2/
-time_log3/
-logs/
+/data/
+/temp/
+/temp_nc/
+/model_input_nc/
+/model_3hour_prediction/
+/figure/
+/obs/
+/time_log/
+/time_log2/
+/time_log3/
+/logs/
 *.part
-
-# 模型文件（体积大，单独分发）
-modelconfig/
 
 # Python
 __pycache__/
@@ -29,4 +26,7 @@ __pycache__/
 
 # docker
 .env
-work/
+/work/
+
+# 静态演示网站的组装结果（tools/build_site.sh）
+/_site/

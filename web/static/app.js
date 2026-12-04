@@ -13,14 +13,39 @@ const MODE_HINT = {
   legacy: "按原 regions.npy 的 16 块直接拼接，块与块之间有明显边界，仅用于与平滑融合对比。所选区域用作统计区域。",
 };
 
+// 静态演示模式（GitHub Pages 等）：没有 Python 后端，读取 tools/export_static.py 预先导出的文件
+const STATIC = !!window.NOWCAST_STATIC;
+
 // ---------------------------------------------------------------- utils
 function qs(extra = {}) {
   const p = new URLSearchParams({ issue: S.issue, mode: S.mode, lat0: S.lat0, lon0: S.lon0, ...extra });
   return p.toString();
 }
+const f1 = (v) => (+v).toFixed(1);
+function fcKey() {  // 与 tools/export_static.py 的 fc_key 一致
+  return S.mode === "single" ? `${S.issue}_single_${f1(S.lat0)}_${f1(S.lon0)}` : `${S.issue}_${S.mode}`;
+}
+function url(endpoint, extra = {}) {
+  if (!STATIC) {
+    if (endpoint === "meta" || endpoint === "issues") return `api/${endpoint}`;
+    if (endpoint === "layer/tbb.png") return "api/layer/tbb.png?" + new URLSearchParams({ issue: S.issue, k: 5, band: 13 });
+    return `api/${endpoint}?` + qs(extra);
+  }
+  switch (endpoint) {
+    case "meta": case "issues": return `data/${endpoint}.json`;
+    case "forecast": return `data/forecast/${fcKey()}.json`;
+    case "verify": return `data/verify/${S.issue}_${S.mode}_${f1(S.lat0)}_${f1(S.lon0)}.json`;
+    case "layer/pred.png": return `data/pred/${fcKey()}_${extra.lead}.png`;
+    case "layer/obs.png": return `data/obs/${S.issue}_${extra.lead}${extra.missing ? "_m" : ""}.png`;
+    case "layer/tbb.png": return `data/tbb/${S.issue}.png`;
+    default: return null;
+  }
+}
 async function api(path) {
+  if (!path) throw new Error("静态演示不支持此功能");
   const r = await fetch(path);
   if (!r.ok) {
+    if (STATIC) throw new Error("静态演示中没有这个组合（只预先计算了预设区域）");
     let msg = r.statusText;
     try { msg = (await r.json()).detail || msg; } catch (e) { /* ignore */ }
     throw new Error(msg);
@@ -139,20 +164,21 @@ function setOverlay(key, map, url, bounds, pane, opacity = 1) {
 function updateTbb() {
   layers.tbb.forEach((l) => l.remove()); layers.tbb = [];
   if (!$("showTbb").checked || !S.issue) return;
-  const url = "api/layer/tbb.png?" + new URLSearchParams({ issue: S.issue, k: 5, band: 13 });
+  const src = url("layer/tbb.png");
   for (const m of [maps.pred, maps.obs]) {
-    layers.tbb.push(L.imageOverlay(url, S.meta.image_bounds_domain, { pane: "tbb", opacity: 0.85 }).addTo(m));
+    layers.tbb.push(L.imageOverlay(src, S.meta.image_bounds_domain, { pane: "tbb", opacity: 0.85 }).addTo(m));
   }
 }
 function updateLayers() {
   if (!S.fc) return;
   const k = S.lead, t = S.fc.times[k];
-  setOverlay("pred", maps.pred, "api/layer/pred.png?" + qs({ lead: k }), S.fc.image_bounds, "precip");
+  setOverlay("pred", maps.pred, url("layer/pred.png", { lead: k }), S.fc.image_bounds, "precip");
   const obsOk = S.verify && S.verify.obs_available[S.verify.series.n_input + k];
+  // 静态演示中观测图层为全区域（与模式无关），在线服务中与预测范围相同
+  const obsBounds = STATIC ? S.meta.image_bounds_domain : S.fc.image_bounds;
   if (obsOk) {
-    setOverlay("obs", maps.obs, "api/layer/obs.png?" + qs({ lead: k }), S.fc.image_bounds, "precip");
-    setOverlay("obsMissing", maps.obs, "api/layer/obs.png?" + qs({ lead: k, missing: true }),
-      S.fc.image_bounds, "precip");
+    setOverlay("obs", maps.obs, url("layer/obs.png", { lead: k }), obsBounds, "precip");
+    setOverlay("obsMissing", maps.obs, url("layer/obs.png", { lead: k, missing: true }), obsBounds, "precip");
   } else {
     ["obs", "obsMissing"].forEach((key) => { if (layers[key]) { layers[key].remove(); layers[key] = null; } });
   }
@@ -164,9 +190,9 @@ function updateLayers() {
 }
 function preload() {
   for (let k = 0; k < S.meta.n_lead; k++) {
-    new Image().src = "api/layer/pred.png?" + qs({ lead: k });
+    new Image().src = url("layer/pred.png", { lead: k });
     if (S.verify && S.verify.obs_available[S.verify.series.n_input + k]) {
-      new Image().src = "api/layer/obs.png?" + qs({ lead: k });
+      new Image().src = url("layer/obs.png", { lead: k });
     }
   }
 }
@@ -181,21 +207,31 @@ function onMapClick(e) {
   const mode = document.querySelector("input[name=click]:checked").value;
   if (mode === "point") { loadPoint(e.latlng.lat, e.latlng.lng); return; }
   const span = (S.meta.domain.tile - 1) * S.meta.domain.res;
-  setRegion(e.latlng.lat - span / 2, e.latlng.lng - span / 2);
-  $("preset").value = "";
+  if (STATIC) {
+    // 静态演示只有预设区域：选中心离点击处最近的一个
+    const d2 = (p) => (p.lat_min + span / 2 - e.latlng.lat) ** 2 + (p.lon_min + span / 2 - e.latlng.lng) ** 2;
+    const k = S.meta.presets.reduce((best, p, i) => (d2(p) < d2(S.meta.presets[best]) ? i : best), 0);
+    setRegion(S.meta.presets[k].lat_min, S.meta.presets[k].lon_min);
+    $("preset").value = k;
+  } else {
+    setRegion(e.latlng.lat - span / 2, e.latlng.lng - span / 2);
+    $("preset").value = "";
+  }
   if (S.mode === "single") runForecast(); else loadVerify();
 }
 async function runForecast() {
   if (!S.issue) return;
   stopPlay();
-  busy(S.mode === "single" ? "正在预测所选区域…" : "正在预测全区域并拼接…");
+  busy(STATIC ? "加载…" : S.mode === "single" ? "正在预测所选区域…" : "正在预测全区域并拼接…");
   try {
-    S.fc = await api("api/forecast?" + qs());
+    S.fc = await api(url("forecast"));
     S.verify = null;
     const a = S.fc.attrs;
-    notify(`${S.fc.file}${S.fc.new ? `（新生成，用时 ${S.fc.elapsed_s}s）` : "（已有结果）"} · ${a.model || ""}`);
-    $("downloadLink").href = "api/download?" + qs();
-    $("downloadLink").classList.remove("disabled");
+    notify(`${S.fc.file}${STATIC ? "（静态演示，预先计算）" : S.fc.new ? `（新生成，用时 ${S.fc.elapsed_s}s）` : "（已有结果）"} · ${a.model || ""}`);
+    if (!STATIC) {
+      $("downloadLink").href = url("download");
+      $("downloadLink").classList.remove("disabled");
+    }
     drawTiles(); updateTbb(); updateLayers();
     if (S.mode === "single") maps.pred.fitBounds(S.fc.image_bounds, { padding: [30, 30] });
     else maps.pred.fitBounds(S.meta.image_bounds_domain);
@@ -207,9 +243,9 @@ async function runForecast() {
 }
 async function loadVerify() {
   if (!S.fc) return;
-  busy("读取 / 下载观测并检验…");
+  busy(STATIC ? "加载…" : "读取 / 下载观测并检验…");
   try {
-    S.verify = await api("api/verify?" + qs());
+    S.verify = await api(url("verify"));
     const v = S.verify, nAvail = v.obs_available.filter(Boolean).length;
     $("obsHint").textContent = `观测：${v.obs_name}，可用 ${nAvail}/${v.obs_available.length} 个时次`
       + (v.obs_error ? `（${v.obs_error}）` : "");
@@ -223,7 +259,7 @@ async function loadVerify() {
 }
 async function loadPoint(lat, lon) {
   try {
-    S.point = await api("api/point?" + qs({ lat, lon }));
+    S.point = await api(url("point", { lat, lon }));
     if (S.pointMarker) S.pointMarker.forEach((mk) => mk.remove());
     S.pointMarker = [maps.pred, maps.obs].map((m) =>
       L.circleMarker([S.point.lat, S.point.lon], { radius: 6, color: "#111", weight: 2, fillColor: "#fde047",
@@ -274,7 +310,7 @@ function renderMarkers() {
   if (!S.verify || !charts.series) return;
   const n = S.verify.series.n_input;
   charts.series.setOption({ series: [{ id: "obs", markLine: { symbol: "none", silent: true, data: [
-    { xAxis: n, lineStyle: { color: "#d6336c", type: "solid" },
+    { xAxis: n - 1, lineStyle: { color: "#d6336c", type: "solid" },
       label: { formatter: "起报", fontSize: 11, position: "insideStartTop" } },
     { xAxis: n + S.lead, lineStyle: { color: "#f59e0b", type: "dashed" },
       label: { formatter: "当前", fontSize: 11, position: "insideStartTop" } },
@@ -302,7 +338,7 @@ function renderCharts() {
   renderMarkers();
 
   if (!v.scores) {
-    empty(charts.cat, "分级检验评分", "预报时段暂无观测（CMORPH CDR 约滞后数月，实时检验需配置其他观测源）");
+    empty(charts.cat, "分级检验评分", "预报时段暂无观测（观测尚未发布，或观测源未配置）");
     empty(charts.cont, "误差与相关系数", "预报时段暂无观测");
     return;
   }
@@ -333,13 +369,17 @@ function renderCharts() {
 }
 function renderPoint() {
   const p = S.point;
-  if (!p) { empty(charts.point, "单点时间序列", "选择“查看单点时间序列”后点击地图"); return; }
+  if (!p) {
+    empty(charts.point, "单点时间序列", STATIC ? "静态演示不支持单点查询，部署完整版后可点击任意格点查看"
+      : "选择“查看单点时间序列”后点击地图");
+    return;
+  }
   charts.point.setOption({ ...baseOpt(`单点时间序列 ${p.lat.toFixed(1)}°N, ${p.lon.toFixed(1)}°E（${2 * p.radius + 1}×${2 * p.radius + 1} 格平均）`),
     xAxis: { type: "category", data: p.times.map((t) => t.slice(11)), axisLabel: { fontSize: 11 } },
     yAxis: { type: "value", name: "mm/h", nameTextStyle: { fontSize: 11 } },
     series: [
       { name: "观测", type: "line", data: p.obs, color: C.obs,
-        markLine: { symbol: "none", silent: true, data: [{ xAxis: p.n_input, lineStyle: { color: "#d6336c" },
+        markLine: { symbol: "none", silent: true, data: [{ xAxis: p.n_input - 1, lineStyle: { color: "#d6336c" },
           label: { formatter: "起报", fontSize: 11, position: "insideStartTop" } }] } },
       { name: "模型预测", type: "line", data: p.pred, color: C.pred, lineStyle: { width: 2.5 } },
     ] }, true);
@@ -387,9 +427,10 @@ function renderLegend() {
 // ---------------------------------------------------------------- init
 async function init() {
   try {
-    S.meta = await api("api/meta");
-    S.issues = await api("api/issues");
+    S.meta = await api(url("meta"));
+    S.issues = await api(url("issues"));
   } catch (e) { notify("无法连接服务：" + e.message, true); return; }
+  if (STATIC) setupStatic();
   S.lat0 = S.meta.default.lat0; S.lon0 = S.meta.default.lon0;
   readHash();
 
@@ -403,14 +444,14 @@ async function init() {
   }
   if (!S.issues.some((i) => i.issue === S.issue)) S.issue = S.issues.length ? S.issues[0].issue : null;
   $("issue").value = S.issue;
-  $("preset").innerHTML = '<option value="">自定义（点击地图或输入）</option>' +
+  $("preset").innerHTML = (STATIC ? "" : '<option value="">自定义（点击地图或输入）</option>') +
     S.meta.presets.map((p, k) => `<option value="${k}">${p.name}：${p.lat_min}–${p.lat_max}°N, ${p.lon_min}–${p.lon_max}°E</option>`).join("");
   $("thr").innerHTML = S.meta.thresholds.map((t) => `<option value="${t}">≥ ${t} mm/h</option>`).join("");
   $("thr").value = "1"; S.thr = "1";
   document.querySelector(`input[name=mode][value=${S.mode}]`).checked = true;
-  $("modeHint").textContent = MODE_HINT[S.mode];
+  setModeLabels();
   notify(`模型：${S.meta.model} · 观测：${S.meta.obs_name} · 可用起报 ${S.issues.length} 个`);
-  if (!S.meta.model_files_ok) notify("缺少模型文件（modelconfig/），只能查看已有预测", true);
+  if (!STATIC && !S.meta.model_files_ok) notify("缺少模型文件（modelconfig/），只能查看已有预测", true);
 
   ["Series", "Cat", "Cont", "Point"].forEach((k) => { charts[k.toLowerCase()] = echarts.init($("chart" + k)); });
   window.addEventListener("resize", () => Object.values(charts).forEach((c) => c.resize()));
@@ -419,11 +460,11 @@ async function init() {
   setRegion(S.lat0, S.lon0);
   const presetIdx = S.meta.presets.findIndex((p) => p.lat_min === S.lat0 && p.lon_min === S.lon0);
   $("preset").value = presetIdx >= 0 ? presetIdx : "";
+  if (STATIC && presetIdx < 0) { setRegion(S.meta.presets[0].lat_min, S.meta.presets[0].lon_min); $("preset").value = 0; }
 
   $("issue").onchange = () => { S.issue = $("issue").value; S.point = null; renderPoint(); runForecast(); };
   document.querySelectorAll("input[name=mode]").forEach((r) => r.onchange = () => {
-    S.mode = r.value; $("modeHint").textContent = MODE_HINT[S.mode];
-    $("regionLabel").textContent = S.mode === "single" ? "预测区域" : "统计区域（检验 / 时间序列）";
+    S.mode = r.value; setModeLabels();
     runForecast();
   });
   $("preset").onchange = () => {
@@ -443,5 +484,23 @@ async function init() {
   $("thr").onchange = () => { S.thr = $("thr").value; renderCharts(); renderTable(); };
 
   if (S.issue) runForecast();
+}
+function setModeLabels() {
+  $("modeHint").textContent = MODE_HINT[S.mode];
+  $("regionLabel").textContent = S.mode === "single" ? "预测区域" : "统计区域（检验 / 时间序列）";
+}
+function setupStatic() {
+  // 静态演示：只能选预设区域；不能在线运行预测、单点查询和下载
+  const st = S.meta.static || {};
+  $("banner").innerHTML = `静态演示：${st.note || "结果为预先计算"}。在线运行预测、任意区域、单点时间序列和下载需要部署完整版`
+    + (st.repo_url ? `（<a href="${st.repo_url}/blob/main/docs/DEPLOY.md" target="_blank">部署说明</a>）` : "") + "。";
+  $("banner").classList.remove("hidden");
+  $("runBtn").textContent = "显示预测";
+  ["lat0", "lon0"].forEach((id) => { $(id).disabled = true; });
+  $("regionHint").textContent = "静态演示只能选择预设区域；在地图上点击会选中离点击处最近的预设区域。";
+  const pt = document.querySelector("input[name=click][value=point]");
+  pt.disabled = true; pt.parentElement.classList.add("disabled");
+  $("downloadLink").style.display = "none";
+  $("apiLink").style.display = "none";
 }
 init();

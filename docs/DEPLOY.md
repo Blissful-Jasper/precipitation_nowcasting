@@ -47,15 +47,14 @@ model_3hour_prediction/<YYYYMMDD>/NC_Pred_<t0>-<t5>_R100_f30_<模式>.nc   未�
 1. 安装 Docker（含 compose 插件）：<https://docs.docker.com/engine/install/>
 2. GPU（可选）：安装 NVIDIA 驱动和 [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)，
    确认 `docker run --rm --gpus all ubuntu nvidia-smi` 能看到显卡。
-3. 获取代码，并把模型文件放到 `modelconfig/`：
+3. 获取代码（模型文件 `model_unet.hdf5`、`scalerx.pkl`、`scalery.pkl`、`regions.npy` 已在仓库的 `modelconfig/` 中，约 39 MB）：
 
 ```bash
 git clone <仓库地址> precipitation_nowcasting
 ```
 
 ```bash
-cd precipitation_nowcasting && mkdir -p modelconfig
-# 复制 model_unet.hdf5、scalerx.pkl、scalery.pkl、regions.npy 到 modelconfig/
+cd precipitation_nowcasting
 ```
 
 4. 配置目录：
@@ -120,7 +119,7 @@ python3 tools/fetch_himawari.py 202306210300 202306210930 --step 30 --out ./data
 然后回算：
 
 ```bash
-docker compose run --rm pipeline tools/backfill.sh 202306210600 202306211000 30
+docker compose run --rm pipeline tools/backfill.sh 202306210530 202306210930 30
 ```
 
 刷新网页即可在“起报时间”中选择这些时次。
@@ -233,14 +232,15 @@ sudo systemctl enable --now nowcast-web
 
 下载失败的时次会记一个 `.missing` 标记，30 分钟内不再重试（尚未发布的数据不会被反复请求）；认证失败不记标记。
 
-> 时间约定：预测文件中的时间按 30 分钟时段的开始时刻标注（输入最后一个时次为 05:30 时，第一个预报时次标为 06:00），
-> 与 IMERG 文件名中的开始时刻（`S060000`）对齐。训练时的标签约定如有不同，请告知以调整检验的对齐方式。
+> 时间约定（与训练一致）：起报时刻 t 为最后一个输入时次，输入 t−150 … t，输出 t+30 … t+180 min。
+> 例如 t = 05:30 时，第一个预报时次为 06:00，与 IMERG 时间为 06:00 的文件（文件名 `S060000-E062959`，
+> 即文件内 `time` 变量的值）比较。
 
 ## 7. 网页使用
 
 ![网页概览](images/web_overview.png)
 
-1. **起报时间**：列出已有模型输入的时次（UTC，括号内为北京时）。
+1. **起报时间 t**：最后一个输入时次（UTC，括号内为北京时）。输入为 t−150 min … t，预报为 t+30 … t+180 min。
 2. **预测模式**：单区域 / 全区域平滑融合 / 原 16 块拼接。切换后自动运行（已有结果直接读取）。
 3. **区域**：下拉选择默认区域或原 16 个分区，也可在地图上点击（以点击处为中心选 128×128），或直接输入南界、西界。
    单区域模式下即预测区域；全区域模式下用作检验和时间序列的统计区域。
@@ -258,6 +258,39 @@ sudo systemctl enable --now nowcast-web
 
 ![拼接边界对比](images/seam_compare.png)
 
+### 7.1 静态演示网站（GitHub Pages）
+
+GitHub Pages 只能托管静态文件，不能运行模型和 Python 服务。因此演示网站使用同一套前端，读取预先导出的结果：
+可以切换起报时间、三种模式、17 个预设区域，查看预测与观测对比、动画和全部检验图表；
+不能在线运行新的预测、选任意区域、查询单点时间序列或下载 NetCDF。
+
+当前演示：<https://blissful-jasper.github.io/precipitation_nowcasting/>（2023-06-21 个例，9 个起报时刻）。
+
+**首次启用**（只需一次）：仓库 **Settings → Pages → Build and deployment → Source** 选 **GitHub Actions**。
+之后每次 `site/data/` 或前端有改动并推送到 `main`，`.github/workflows/pages.yml` 会自动发布；也可在 Actions 页面手动运行。
+
+> - 私有仓库使用 Pages 需要 GitHub Pro / Team 等付费计划；免费账号需要把仓库设为公开才能启用。
+> - **Pages 网站是公开的**（即使仓库是私有的），任何人拿到地址都能访问。网站中只有预测和观测图像、检验结果，不包含模型文件和代码。
+
+**更新演示数据**（例如换成新的个例）：
+
+1. 启动完整版网页服务，并准备好要展示的起报时刻（模型输入和观测）；
+2. 导出（只依赖 Python 标准库；缺少的预测会由服务自动运行）：
+
+```bash
+python3 tools/export_static.py --server http://127.0.0.1:8000 --out site/data --date 20230621
+```
+
+3. 本地预览（可选）：
+
+```bash
+tools/build_site.sh _site && python3 -m http.server -d _site 8080
+```
+
+4. 提交 `site/data/` 并推送到 `main`。
+
+一个个例（9 个起报时刻 × 3 种模式 × 17 个区域）约 14 MB、1800 个文件。
+
 ## 8. 本次实际测试过的内容
 
 - Docker（Ubuntu 24.04 基础镜像、CPU 版 TensorFlow 2.22 + tf_keras 2.22）从零构建；在空工作目录中用 compose 运行：
@@ -267,6 +300,7 @@ sudo systemctl enable --now nowcast-web
 - 容器内与宿主机（Python 3.13）对同一起报时次的预测结果逐格点完全一致。
 - 网页在 Chromium 中各功能可用，无前端报错。
 - IMERG Early 观测（2023-06-21）下载、裁剪、插值和网页检验。
+- 静态演示网站：导出、组装，并用普通静态文件服务器在 Chromium 中测试各项操作，无报错、无缺失文件。
 - 模型（Keras 2.4 保存）在 TF 2.22 下通过 tf_keras 正确加载；scaler（scikit-learn 1.3 保存）在 1.9 下正确读取。
 
 未测试：GPU 镜像的实际运行（构建方式与 CPU 版相同，只多安装 CUDA 库）、Windows / macOS、实时数据接入。

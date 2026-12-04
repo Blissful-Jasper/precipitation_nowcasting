@@ -15,3 +15,6 @@ modelconfig/
 config.local.sh
 bin/hisd2/*.o
 bin/hisd2/hisd2netcdf
+site/
+_site/
+.github/

@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""
+把网页服务的预测和检验结果导出为静态文件，用于 GitHub Pages 等静态托管（不需要 Python 后端）。
+
+先启动网页服务（./run_web.sh 或 docker compose up），确认已有模型输入和观测，然后：
+
+    python3 tools/export_static.py --server http://127.0.0.1:8000 --out site/data
+
+    --issues 202306210530,202306210930   只导出这些起报时刻（默认：服务中所有起报时刻）
+    --date 20230621                      只导出这一天的起报时刻
+    --modes single,mosaic,legacy         导出的预测模式（默认三种都导出）
+
+single 模式对每个预设区域（默认区域 + 原 16 个分区）各运行一次；mosaic / legacy 对每个预设区域各导出一份检验。
+缺少的预测会由服务按需运行。之后用 tools/build_site.sh 组装网站。只依赖 Python 标准库。
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+
+def f1(v):
+    return f"{float(v):.1f}"
+
+
+def fc_key(issue, mode, lat0, lon0):
+    """与 web/static/app.js 的 fcKey 一致。"""
+    return f"{issue}_single_{f1(lat0)}_{f1(lon0)}" if mode == "single" else f"{issue}_{mode}"
+
+
+class Client:
+    def __init__(self, base):
+        self.base = base.rstrip("/")
+        # 服务通常在本机：不走代理
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def get(self, path, **params):
+        url = f"{self.base}/api/{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
+        try:
+            with self.opener.open(url, timeout=900) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:300]
+            raise RuntimeError(f"{url}: HTTP {e.code} {detail}") from None
+
+    def json(self, path, **params):
+        return json.loads(self.get(path, **params))
+
+
+class Writer:
+    def __init__(self, out):
+        self.out, self.n, self.bytes = out, 0, 0
+        self.lock = threading.Lock()
+
+    def __call__(self, rel, data):
+        if isinstance(data, (dict, list)):
+            data = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        p = os.path.join(self.out, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+        with self.lock:
+            self.n += 1
+            self.bytes += len(data)
+
+
+def repo_url():
+    try:
+        u = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True,
+                           cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip()
+    except OSError:
+        return None
+    if u.startswith("git@github.com:"):
+        u = "https://github.com/" + u[len("git@github.com:"):]
+    if "github.com/" not in u:
+        return None
+    u = "https://github.com/" + u.split("github.com/", 1)[1]
+    return u[:-4] if u.endswith(".git") else u
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--server", default="http://127.0.0.1:8000")
+    ap.add_argument("--out", default="site/data")
+    ap.add_argument("--issues", default="", help="逗号分隔的起报时刻 YYYYmmddHHMM")
+    ap.add_argument("--date", default="", help="只导出这一天（YYYYmmdd）")
+    ap.add_argument("--modes", default="single,mosaic,legacy")
+    ap.add_argument("--workers", type=int, default=6)
+    args = ap.parse_args()
+
+    c, w = Client(args.server), Writer(args.out)
+    t_start = time.time()
+    meta = c.json("meta")
+    issues = c.json("issues")
+    if args.issues:
+        wanted = set(args.issues.split(","))
+        issues = [i for i in issues if i["issue"] in wanted]
+    if args.date:
+        issues = [i for i in issues if i["issue"].startswith(args.date)]
+    if not issues:
+        sys.exit("没有可导出的起报时刻")
+    modes = [m for m in args.modes.split(",") if m]
+    if "legacy" in modes and not meta.get("legacy_tiles"):
+        print("缺少 regions.npy，跳过 legacy 模式")
+        modes.remove("legacy")
+    presets = meta["presets"]
+    d0 = meta["default"]
+    n_lead = meta["n_lead"]
+    pool = ThreadPoolExecutor(args.workers)
+
+    def png(rel, path, **params):
+        return pool.submit(lambda: w(rel, c.get(path, **params)))
+
+    for it in issues:
+        issue = it["issue"]
+        t0 = time.time()
+        jobs = []
+        for mode in modes:
+            regions = presets if mode == "single" else [{"lat_min": d0["lat0"], "lon_min": d0["lon0"]}]
+            for r in regions:
+                q = dict(issue=issue, mode=mode, lat0=r["lat_min"], lon0=r["lon_min"])
+                fc = c.json("forecast", **q)               # 需要时由服务运行预测
+                fc.update(new=False, elapsed_s=0)
+                key = fc_key(issue, mode, r["lat_min"], r["lon_min"])
+                w(f"forecast/{key}.json", fc)
+                jobs += [png(f"pred/{key}_{k}.png", "layer/pred.png", lead=k, **q) for k in range(n_lead)]
+            # 检验：single 的统计区域就是预测区域；mosaic / legacy 对每个预设区域各一份
+            for p in presets:
+                q = dict(issue=issue, mode=mode, lat0=p["lat_min"], lon0=p["lon_min"])
+                jobs.append(pool.submit(lambda q=q: w(
+                    f"verify/{q['issue']}_{q['mode']}_{f1(q['lat0'])}_{f1(q['lon0'])}.json", c.json("verify", **q))))
+        # 观测（全区域，与模式无关）和卫星亮温
+        q = dict(issue=issue, mode="mosaic" if "mosaic" in modes else modes[0], lat0=d0["lat0"], lon0=d0["lon0"])
+        v = c.json("verify", **q)
+        n_in = v["series"]["n_input"]
+        if q["mode"] == "single":
+            print("  注意：未导出 mosaic，观测图层只覆盖默认区域")
+        for k in range(n_lead):
+            if v["obs_available"][n_in + k]:
+                jobs.append(png(f"obs/{issue}_{k}.png", "layer/obs.png", lead=k, **q))
+                jobs.append(png(f"obs/{issue}_{k}_m.png", "layer/obs.png", lead=k, missing="true", **q))
+        jobs.append(png(f"tbb/{issue}.png", "layer/tbb.png", issue=issue, k=5, band=13))
+        for j in jobs:
+            j.result()
+        n_obs = sum(v["obs_available"][n_in:])
+        print(f"{it['label']}：{len(modes)} 种模式，观测 {n_obs}/{n_lead}，用时 {time.time() - t0:.1f}s")
+    pool.shutdown()
+
+    meta = c.json("meta")                                  # 模型已加载，描述更完整
+    days = sorted({i["issue"][:8] for i in issues})
+    span = f"{days[0][:4]}-{days[0][4:6]}-{days[0][6:]}" + (f" 至 {days[-1][:4]}-{days[-1][4:6]}-{days[-1][6:]}"
+                                                           if len(days) > 1 else "")
+    meta["static"] = {
+        "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+        "note": f"{span} 个例共 {len(issues)} 个起报时刻，结果为预先计算",
+        "modes": modes,
+        "repo_url": repo_url(),
+    }
+    meta["model_files_ok"] = True
+    w("meta.json", meta)
+    w("issues.json", [{k: i[k] for k in ("issue", "label", "input")} for i in issues])
+    print(f"完成：{w.n} 个文件，{w.bytes / 1e6:.1f} MB → {args.out}，用时 {time.time() - t_start:.0f}s")
+
+
+if __name__ == "__main__":
+    main()
