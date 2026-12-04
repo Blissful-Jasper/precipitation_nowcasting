@@ -3,7 +3,9 @@
 强对流降水的短临预报：用葵花 9 号（Himawari-9）过去 3 小时的 7 个红外通道亮温，
 通过 U-Net 预测未来 3 小时（每 30 分钟一个时次）的降水；附带网页展示和观测检验。
 
-![网页概览](docs/images/web_overview.png)
+**在线演示：<https://blissful-jasper.github.io/precipitation_nowcasting/>**（2023-06-21 个例，静态页面，结果为预先计算；在线运行预测、任意区域和单点查询需部署完整版）
+
+[![网页概览](docs/images/web_overview.png)](https://blissful-jasper.github.io/precipitation_nowcasting/)
 
 - **三种预测模式**：单个 128×128 区域（与原业务一致，位置可选）；全区域 0–45°N、100–145°E 平滑拼接（重叠滑窗 + 余弦权重，无拼接边界）；
   原 16 块直接拼接（仅作对比）。
@@ -14,10 +16,6 @@
 **部署和使用说明见 [docs/DEPLOY.md](docs/DEPLOY.md)。**
 
 ## 快速开始（Docker）
-
-```bash
-mkdir -p modelconfig   # 放入 model_unet.hdf5、scalerx.pkl、scalery.pkl、regions.npy
-```
 
 ```bash
 cp .env.example .env   # 设置 DATA_HOST_DIR、EARTHDATA_TOKEN 等
@@ -34,7 +32,7 @@ python3 tools/fetch_himawari.py 202306210300 202306210930 --step 30 --out ./data
 ```
 
 ```bash
-docker compose run --rm pipeline tools/backfill.sh 202306210600 202306211000 30
+docker compose run --rm pipeline tools/backfill.sh 202306210530 202306210930 30
 ```
 
 ## 流程
@@ -49,6 +47,8 @@ docker compose run --rm pipeline tools/backfill.sh 202306210600 202306211000 30
 
 进度保存在 `time_log*/current_time*.txt`，删除即可从头开始。所有时间均为 UTC。
 
+时间约定（与训练一致）：起报时刻 t 为最后一个输入时次，输入 t−150, t−120, …, t 共 6 个时次，输出 t+30, t+60, …, t+180 共 6 个时次。
+
 ## 目录
 
 ```
@@ -62,10 +62,11 @@ requirements.txt        依赖（requirements-lock.txt 为实际测试通过的�
 nowcast/                核心库：模型加载、切块与融合、预测、观测、检验、绘图
 web/                    网页服务（FastAPI）与前端（Leaflet + ECharts，本地文件）
 code/                   流水线各步骤脚本
-tools/                  历史数据下载、回算、容器内定时器
+tools/                  历史数据下载、回算、容器内定时器、静态演示导出（export_static.py、build_site.sh）
+site/data/              静态演示数据（GitHub Pages，由 .github/workflows/pages.yml 发布）
 bin/hisd2/              JMA 提供的 HSD → NetCDF 转换程序源码
 docs/DEPLOY.md          部署与使用说明
-modelconfig/            模型文件（不在仓库中）
+modelconfig/            模型文件：model_unet.hdf5、scalerx.pkl、scalery.pkl、regions.npy（约 39 MB）
 ```
 
 运行时生成（已在 `.gitignore` 中）：`temp/`、`temp_nc/`、`model_input_nc/`、`model_3hour_prediction/`、`obs/`、`figure/`、`time_log*/`、`logs/`。

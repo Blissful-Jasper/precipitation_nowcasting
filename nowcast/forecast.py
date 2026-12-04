@@ -32,13 +32,16 @@ def issue_str(t):
     return t.strftime("%Y%m%d%H%M")
 
 
+# 时间约定（与训练一致）：起报时刻 t 为最后一个输入时次；
+# 输入 t-150, t-120, …, t（6 个，间隔 30 分钟），输出 t+30, t+60, …, t+180（6 个）。
 def input_times(issue):
-    """起报时刻（第一个预报时次）对应的 6 个输入时次：issue-3h … issue-30min。"""
-    return [issue - timedelta(minutes=STEP_MIN * (N_PAST - k)) for k in range(N_PAST)]
+    """起报时刻 t 对应的 6 个输入时次：t-150min … t。"""
+    return [issue - timedelta(minutes=STEP_MIN * (N_PAST - 1 - k)) for k in range(N_PAST)]
 
 
 def lead_times(issue):
-    return [issue + timedelta(minutes=STEP_MIN * k) for k in range(N_LEAD)]
+    """起报时刻 t 对应的 6 个预报时次：t+30min … t+180min。"""
+    return [issue + timedelta(minutes=STEP_MIN * (k + 1)) for k in range(N_LEAD)]
 
 
 def model_input_path(model_input_dir, issue):
@@ -54,7 +57,7 @@ def list_issues(model_input_dir):
         m = INPUT_RE.search(os.path.basename(p))
         if m:
             last = datetime.strptime(m.group(2), "%Y%m%d_%H%M")
-            issues.append(last + timedelta(minutes=STEP_MIN))
+            issues.append(last)
     return sorted(set(issues), reverse=True)
 
 
@@ -112,7 +115,7 @@ def run_forecast(predictor, input_path, pred_dir, mode="single", lat0=DEFAULT_LA
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     x_raw, in_times = read_model_input(input_path)
-    issue = in_times[-1] + timedelta(minutes=STEP_MIN)
+    issue = in_times[-1]
 
     if mode == "single":
         i0, j0 = tiling.window_from_latlon(lat0, lon0)

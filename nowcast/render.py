@@ -41,8 +41,18 @@ def _to_mercator(rgba, lat, lon, scale):
     return rgba[ri][:, ci]
 
 
-def _png(rgba):
+def _png(rgba, palette=False):
+    """palette=True：颜色不超过 256 种时存为调色板 PNG（无损，体积约为 RGBA 的几分之一）。"""
     buf = io.BytesIO()
+    if palette:
+        packed = np.ascontiguousarray(rgba).view(np.uint32)[..., 0]
+        colors, inv = np.unique(packed, return_inverse=True)
+        if len(colors) <= 256:
+            table = colors.view(np.uint8).reshape(-1, 4)
+            im = Image.fromarray(inv.reshape(packed.shape).astype(np.uint8), "P")
+            im.putpalette(table[:, :3].ravel().tolist())
+            im.save(buf, "PNG", optimize=True, transparency=table[:, 3].tobytes())
+            return buf.getvalue()
     Image.fromarray(rgba, "RGBA").save(buf, "PNG", compress_level=3)
     return buf.getvalue()
 
@@ -55,7 +65,7 @@ def precip_png(field, lat, lon, scale=3, alpha=220):
     m = idx >= 0
     rgba[m, :3] = _PRECIP_RGB[np.clip(idx[m], 0, len(PRECIP_COLORS) - 1)]
     rgba[m, 3] = alpha
-    return _png(_to_mercator(rgba, lat, lon, scale))
+    return _png(_to_mercator(rgba, lat, lon, scale), palette=True)
 
 
 def missing_png(field, lat, lon, scale=3):
@@ -65,7 +75,7 @@ def missing_png(field, lat, lon, scale=3):
     yy, xx = np.indices(nan.shape)
     stripe = ((yy + xx) % 6) < 2
     rgba[nan & stripe] = (120, 120, 120, 150)
-    return _png(_to_mercator(rgba, lat, lon, scale))
+    return _png(_to_mercator(rgba, lat, lon, scale), palette=True)
 
 
 def tbb_png(field, lat, lon, scale=2, vmin=190.0, vmax=300.0):
