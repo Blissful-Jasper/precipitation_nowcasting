@@ -32,7 +32,7 @@ function url(endpoint, extra = {}) {
     return `api/${endpoint}?` + qs(extra);
   }
   switch (endpoint) {
-    case "meta": case "issues": return `data/${endpoint}.json`;
+    case "meta": case "issues": return `data/${endpoint}.json?t=${Date.now()}`;  // 网站定时更新，不用缓存
     case "forecast": return `data/forecast/${fcKey()}.json`;
     case "verify": return `data/verify/${S.issue}_${S.mode}_${f1(S.lat0)}_${f1(S.lon0)}.json`;
     case "layer/pred.png": return `data/pred/${fcKey()}_${extra.lead}.png`;
@@ -41,9 +41,9 @@ function url(endpoint, extra = {}) {
     default: return null;
   }
 }
-async function api(path) {
+async function api(path, opts = {}) {
   if (!path) throw new Error("静态演示不支持此功能");
-  const r = await fetch(path);
+  const r = await fetch(path, opts);
   if (!r.ok) {
     if (STATIC) throw new Error("静态演示中没有这个组合（只预先计算了预设区域）");
     let msg = r.statusText;
@@ -434,14 +434,7 @@ async function init() {
   S.lat0 = S.meta.default.lat0; S.lon0 = S.meta.default.lon0;
   readHash();
 
-  for (const it of S.issues) {
-    const o = document.createElement("option");
-    o.value = it.issue; o.textContent = `${it.label}（北京时 ${bjt(it.label)}）`;
-    $("issue").appendChild(o);
-  }
-  if (!S.issues.length) {
-    $("issueHint").textContent = "没有可用的模型输入（model_input_nc 为空），请先运行流水线。";
-  }
+  fillIssues();
   if (!S.issues.some((i) => i.issue === S.issue)) S.issue = S.issues.length ? S.issues[0].issue : null;
   $("issue").value = S.issue;
   $("preset").innerHTML = (STATIC ? "" : '<option value="">自定义（点击地图或输入）</option>') +
@@ -450,6 +443,7 @@ async function init() {
   $("thr").value = "1"; S.thr = "1";
   document.querySelector(`input[name=mode][value=${S.mode}]`).checked = true;
   setModeLabels();
+  syncModes();
   notify(`模型：${S.meta.model} · 观测：${S.meta.obs_name} · 可用起报 ${S.issues.length} 个`);
   if (!STATIC && !S.meta.model_files_ok) notify("缺少模型文件（modelconfig/），只能查看已有预测", true);
 
@@ -462,7 +456,10 @@ async function init() {
   $("preset").value = presetIdx >= 0 ? presetIdx : "";
   if (STATIC && presetIdx < 0) { setRegion(S.meta.presets[0].lat_min, S.meta.presets[0].lon_min); $("preset").value = 0; }
 
-  $("issue").onchange = () => { S.issue = $("issue").value; S.point = null; renderPoint(); runForecast(); };
+  $("issue").onchange = () => { S.issue = $("issue").value; S.point = null; renderPoint(); syncModes(); runForecast(); };
+  $("follow").onchange = () => { if ($("follow").checked) checkNewIssues(); };
+  setInterval(checkNewIssues, STATIC ? 10 * 60 * 1000 : 3 * 60 * 1000);
+  initDataPanel();
   document.querySelectorAll("input[name=mode]").forEach((r) => r.onchange = () => {
     S.mode = r.value; setModeLabels();
     runForecast();
@@ -484,6 +481,117 @@ async function init() {
   $("thr").onchange = () => { S.thr = $("thr").value; renderCharts(); renderTable(); };
 
   if (S.issue) runForecast();
+}
+// ---------------------------------------------------------------- issues / data panel
+function fillIssues() {
+  const sel = $("issue");
+  sel.innerHTML = "";
+  for (const it of S.issues) {
+    const o = document.createElement("option");
+    o.value = it.issue; o.textContent = `${it.label}（北京时 ${bjt(it.label)}）`;
+    sel.appendChild(o);
+  }
+  $("issueHint").textContent = S.issues.length ? `共 ${S.issues.length} 个起报时刻` :
+    (STATIC ? "暂无数据" : "还没有模型输入：用下方“数据获取与预测”下载数据，或运行流水线。");
+  if (S.issue) sel.value = S.issue;
+}
+async function reloadIssues(selectNewest = false) {
+  const before = S.issues.length ? S.issues[0].issue : null;
+  try { S.issues = await api(url("issues")); } catch (e) { return false; }
+  fillIssues();
+  const newest = S.issues.length ? S.issues[0].issue : null;
+  if (newest && newest !== S.issue && (selectNewest || !S.issue)) {
+    S.issue = newest; $("issue").value = newest; syncModes(); await runForecast();
+  }
+  return newest !== before;
+}
+async function checkNewIssues() {
+  if (!$("follow").checked) { if (STATIC) return; await reloadIssues(false); return; }
+  await reloadIssues(true);
+}
+const toInput = (s) => s ? s.replace(" ", "T") : "";             // "2026-12-04 12:30" -> datetime-local
+const fromInput = (v) => v.replace(/[-T:]/g, "").slice(0, 12);    // -> "202612041230"
+function shiftStr(s, minutes) {
+  const d = utc(s); d.setUTCMinutes(d.getUTCMinutes() + minutes);
+  return d.toISOString().slice(0, 16).replace("T", " ");
+}
+async function initDataPanel() {
+  if (STATIC) {
+    $("jobForm").style.display = "none";
+    const st = S.meta.static || {}, a = st.availability;
+    let h = st.updated_utc ? `网站数据更新于 ${st.updated_utc} UTC` : "";
+    if (a) {
+      h += `；葵花最新 ${a.himawari.latest_issue || "—"}，${a.obs.name.split("（")[0]} 最新 ${a.obs.latest || "—"}（UTC）`;
+    }
+    if (st.realtime) h += "。网站每小时自动更新最新预测，观测发布后自动补上检验";
+    if (st.repo_url) h += `。回算其他时段：在 <a href="${st.repo_url}/actions/workflows/site.yml" target="_blank">GitHub Actions</a> 中运行 “Update site” 并填写起止时间`;
+    $("availHint").innerHTML = (h || "静态演示，结果为预先计算") + "。";
+    return;
+  }
+  let a;
+  try { a = await api("api/availability"); } catch (e) { $("availHint").textContent = "查询失败：" + e.message; return; }
+  S.avail = a;
+  const h = a.himawari, o = a.obs;
+  $("availHint").innerHTML = `葵花 9 号（NOAA AWS）：${h.first_issue.slice(0, 10)} 至 <b>${h.latest_issue || "—"}</b>` +
+    (h.error ? `（${h.error}）` : "") + `<br>${o.name.split("（")[0]}：最新 <b>${o.latest || "—"}</b>` +
+    (o.complete_issue ? `，起报 ≤ ${o.complete_issue} 可完整检验` : o.error ? `（${o.error}）` : "") + "（UTC）";
+  if (!a.jobs_enabled) { $("jobForm").innerHTML = '<div class="hint">此服务未开启数据获取（ENABLE_JOBS=0）。</div>'; return; }
+  for (const id of ["jobStart", "jobEnd"]) {
+    $(id).min = toInput(h.first_issue); if (h.latest_issue) $(id).max = toInput(h.latest_issue);
+  }
+  const set = (s, e) => { $("jobStart").value = toInput(s); $("jobEnd").value = toInput(e); };
+  if (h.latest_issue) set(h.latest_issue, h.latest_issue);
+  $("jobLatest").onclick = () => h.latest_issue && set(h.latest_issue, h.latest_issue);
+  $("jobRecent").onclick = () => h.latest_issue && set(shiftStr(h.latest_issue, -150), h.latest_issue);
+  $("jobVerif").onclick = () => o.complete_issue && set(shiftStr(o.complete_issue, -90), o.complete_issue);
+  $("jobVerif").disabled = !o.complete_issue;
+  $("jobRun").onclick = startJob;
+  $("jobCancel").onclick = () => fetch("api/jobs/cancel", { method: "POST" });
+  const j = await api("api/jobs/current").catch(() => null);
+  if (j && j.status === "running") pollJob();
+}
+async function startJob() {
+  const s = $("jobStart").value, e = $("jobEnd").value || s;
+  if (!s) { notify("请选择起报时间", true); return; }
+  try {
+    await api("api/jobs?" + new URLSearchParams({ start: fromInput(s), end: fromInput(e), lat0: S.lat0, lon0: S.lon0 }),
+      { method: "POST" });
+  } catch (err) { notify("无法开始：" + err.message, true); return; }
+  pollJob();
+}
+async function pollJob() {
+  $("jobBox").classList.remove("hidden"); $("jobRun").disabled = true;
+  let j;
+  try { j = await api("api/jobs/current"); } catch (e) { setTimeout(pollJob, 3000); return; }
+  if (!j) return;
+  const pct = j.total ? Math.round(100 * j.done / j.total) : (j.status === "running" ? 2 : 100);
+  $("jobBar").style.width = pct + "%";
+  $("jobMsg").textContent = `${j.start}${j.end !== j.start ? " – " + j.end.slice(11) : ""}：${j.message}` +
+    (j.total ? `（${j.done}/${j.total}）` : "");
+  $("jobCancel").style.display = j.status === "running" ? "" : "none";
+  if (j.status === "running") { setTimeout(pollJob, 2000); return; }
+  $("jobRun").disabled = false;
+  if (j.result && j.result.failed && Object.keys(j.result.failed).length) {
+    $("jobMsg").textContent += "；" + Object.entries(j.result.failed).map(([k, v]) => `${k.slice(8)}: ${v}`).join("；");
+  }
+  await reloadIssues(false);
+  const last = j.result && j.result.done.length ? j.result.done[j.result.done.length - 1] : null;
+  if (last && S.issues.some((i) => i.issue === last)) { S.issue = last; $("issue").value = last; runForecast(); }
+}
+function syncModes() {
+  // 静态网站：每个起报时刻只导出了部分模式（实时结果没有 legacy），不可用的模式置灰
+  if (!STATIC) return;
+  const it = S.issues.find((i) => i.issue === S.issue);
+  const avail = (it && it.modes) || (S.meta.static && S.meta.static.modes) || ["single", "mosaic", "legacy"];
+  document.querySelectorAll("input[name=mode]").forEach((r) => {
+    r.disabled = !avail.includes(r.value);
+    r.parentElement.classList.toggle("disabled", r.disabled);
+  });
+  if (!avail.includes(S.mode)) {
+    S.mode = avail.includes("mosaic") ? "mosaic" : avail[0];
+    document.querySelector(`input[name=mode][value=${S.mode}]`).checked = true;
+    setModeLabels();
+  }
 }
 function setModeLabels() {
   $("modeHint").textContent = MODE_HINT[S.mode];

@@ -4,6 +4,7 @@
     WORK_DIR    中间文件、预测结果的根目录（默认：仓库目录）
     MODEL_DIR   模型目录（默认：<仓库>/modelconfig）
     OBS_DIR     观测降水缓存目录（默认：$WORK_DIR/obs）
+    DATA_DIR    葵花 HSD 原始数据目录（默认：<仓库>/data/himawari9）
     OBS_SOURCE  观测来源：imerg | cmorph | local | none（默认 imerg，与模型训练标签一致）
 """
 import os
@@ -50,6 +51,16 @@ class Settings:
     model_dir: Path
     obs_dir: Path
     obs_source: str
+    data_dir: Path = REPO_DIR / "data" / "himawari9"
+    bin_dir: Path = REPO_DIR / "bin"
+
+    @property
+    def temp_dir(self):
+        return self.work_dir / "temp"
+
+    @property
+    def temp_nc_dir(self):
+        return self.work_dir / "temp_nc"
 
     @property
     def model_input_dir(self):
@@ -83,4 +94,6 @@ def get_settings():
         model_dir=_path("MODEL_DIR", REPO_DIR / "modelconfig"),
         obs_dir=_path("OBS_DIR", work / "obs"),
         obs_source=os.environ.get("OBS_SOURCE", "imerg").strip().lower(),
+        data_dir=_path("DATA_DIR", REPO_DIR / "data" / "himawari9"),
+        bin_dir=_path("BIN_DIR", REPO_DIR / "bin"),
     )

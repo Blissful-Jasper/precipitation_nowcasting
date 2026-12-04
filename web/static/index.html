@@ -21,6 +21,28 @@
       <label for="issue">起报时间（UTC）</label>
       <select id="issue"></select>
       <div class="hint" id="issueHint"></div>
+      <label class="check"><input type="checkbox" id="follow"> 跟随最新起报（自动切换到新的预测）</label>
+    </section>
+
+    <section id="dataPanel">
+      <div class="label">数据获取与预测</div>
+      <div class="hint" id="availHint">正在查询数据可获取范围…</div>
+      <div id="jobForm">
+        <label class="dt">起报 从 <input type="datetime-local" id="jobStart" step="1800"></label>
+        <label class="dt">到 <input type="datetime-local" id="jobEnd" step="1800"></label>
+        <div class="row">
+          <button id="jobLatest" type="button">最新</button>
+          <button id="jobRecent" type="button">最近 3 小时</button>
+          <button id="jobVerif" type="button">最近可检验</button>
+        </div>
+        <button id="jobRun" class="primary" type="button">获取数据并预测</button>
+        <div class="hint">时间为 UTC，整点或半点。自动从 NOAA 下载葵花数据（约 57 MB/时次），已有的结果会跳过。</div>
+      </div>
+      <div id="jobBox" class="job hidden">
+        <div class="bar"><div id="jobBar"></div></div>
+        <div id="jobMsg" class="hint"></div>
+        <button id="jobCancel" type="button">取消</button>
+      </div>
     </section>
 
     <section>

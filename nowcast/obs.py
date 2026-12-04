@@ -18,6 +18,7 @@
 命令行预下载：python -m nowcast.obs 202306210300 202306210900
 """
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -83,6 +84,10 @@ class ObsSource:
     def group_key(self, t):
         """同一个 key 的时次由一次 fetch 获取（如 CMORPH 一个小时文件含两个半小时）。"""
         return t
+
+    def latest(self, now=None):
+        """数据源上最新可用的时刻；未知时返回 None。"""
+        return None
 
     def fetch(self, key):
         """确保 key 对应的标准文件存在（需要时下载）。"""
@@ -229,13 +234,16 @@ class IMERGSource(RemoteSource):
     }
     BASE = "https://gpm1.gesdisc.eosdis.nasa.gov/data/GPM_L3"
 
-    def __init__(self, obs_dir, run="early", version="V07B"):
+    def __init__(self, obs_dir, run="early", version=None):
+        """version：固定文件版本（如 V07B）；默认从目录列表中查找（各时段版本可能不同，2026 年起为 V07C）。"""
         super().__init__(obs_dir)
         if run not in self.RUNS:
             raise ValueError(f"IMERG_RUN must be one of {list(self.RUNS)}")
-        self.run, self.version = run, version
+        self.run, self.version = run, (version or None)
         self.name = f"imerg_{run}"
         self.label = f"NASA GPM IMERG {self.RUNS[run][2]}（30 分钟，0.1°）"
+        self._listing = {}                      # 日期目录 -> (读取时间, 文件名列表)
+        self._listing_lock = threading.Lock()
 
     def headers(self):
         token = os.environ.get("EARTHDATA_TOKEN", "").strip()
@@ -244,12 +252,59 @@ class IMERGSource(RemoteSource):
     def auth_hint(self):
         return "环境变量 EARTHDATA_TOKEN"
 
+    def _dir_url(self, d):
+        return f"{self.BASE}/{self.RUNS[self.run][0]}/{d:%Y}/{d.timetuple().tm_yday:03d}/"
+
+    def _files(self, d, max_age=600):
+        """某一天目录中的 HDF5 文件名（缓存 10 分钟）；目录不存在时返回 []，其他错误抛出。"""
+        key = f"{d:%Y%m%d}"
+        with self._listing_lock:
+            hit = self._listing.get(key)
+            if hit and time.time() - hit[0] < max_age:
+                return hit[1]
+            req = urllib.request.Request(self._dir_url(d), headers=self.headers())
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    if r.headers.get_content_type() == "text/html" and "urs.earthdata" in r.geturl():
+                        raise urllib.error.HTTPError(r.geturl(), 401, "redirected to login page", r.headers, None)
+                    html = r.read().decode("utf-8", "replace")
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                html = ""
+            files = sorted(set(re.findall(r"3B-HHR[-A-Z]*\.MS\.MRG\.3IMERG\.[0-9]{8}-S[0-9]{6}-E[0-9]{6}\.[0-9]{4}\.V[0-9A-Z]+\.HDF5", html)))
+            self._listing[key] = (time.time(), files)
+            return files
+
+    def latest(self, now=None):
+        """GES DISC 上最新的半小时文件时刻（读取最近几天的目录列表），取不到时返回 None。"""
+        now = now or datetime.utcnow()
+        for back in range(0, 3 if self.run != "final" else 1):
+            try:
+                files = self._files(now - timedelta(days=back), max_age=120)
+            except Exception as e:  # noqa: BLE001
+                self.last_error = f"{type(e).__name__}: {e}"
+                continue
+            found = re.findall(r"3IMERG\.(\d{8})-S(\d{4})00", " ".join(files))
+            if found:
+                self.last_error = None
+                return max(datetime.strptime(a + b, "%Y%m%d%H%M") for a, b in found)
+        return None
+
     def url(self, t):
         dataset, prefix, _ = self.RUNS[self.run]
         end = t + timedelta(minutes=29, seconds=59)
         minutes = t.hour * 60 + t.minute
-        return (f"{self.BASE}/{dataset}/{t:%Y}/{t.timetuple().tm_yday:03d}/"
-                f"{prefix}.MS.MRG.3IMERG.{t:%Y%m%d}-S{t:%H%M%S}-E{end:%H%M%S}.{minutes:04d}.{self.version}.HDF5")
+        stem = f"{prefix}.MS.MRG.3IMERG.{t:%Y%m%d}-S{t:%H%M%S}-E{end:%H%M%S}.{minutes:04d}."
+        version = self.version
+        if not version:
+            # 在目录列表中找这个时段的文件（有多个版本时取最新的）
+            try:
+                cands = [f for f in self._files(t) if f.startswith(stem)]
+            except Exception:  # noqa: BLE001
+                cands = []
+            version = sorted(cands)[-1][len(stem):-len(".HDF5")] if cands else "V07B"
+        return f"{self.BASE}/{dataset}/{t:%Y}/{t.timetuple().tm_yday:03d}/{stem}{version}.HDF5"
 
     def convert(self, raw, t):
         with xr.open_dataset(raw, group="Grid", engine="netcdf4", decode_times=False) as ds:
@@ -264,7 +319,7 @@ def get_source(settings):
     src = settings.obs_source
     if src == "imerg":
         return IMERGSource(settings.obs_dir, run=os.environ.get("IMERG_RUN", "early").strip().lower(),
-                           version=os.environ.get("IMERG_VERSION", "V07B").strip())
+                           version=os.environ.get("IMERG_VERSION", "").strip() or None)
     if src == "cmorph":
         return CMORPHSource(settings.obs_dir)
     if src == "local":

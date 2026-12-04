@@ -1,0 +1,116 @@
+# 网站（GitHub Pages）：静态前端 + 个例数据（site/data）+ 实时数据。
+#   - 每小时：从 NOAA 下载最新的葵花 9 号数据并预测，GPM IMERG 发布后补上检验，保留最近 24 小时
+#   - 手动运行（Actions → Update site → Run workflow）：填写起止时刻，回算任意时段（结果一直保留）
+#   - 推送到 main（前端或个例数据有改动）：重新发布
+# 首次使用：Settings → Pages → Source 选 “GitHub Actions”；
+#           Settings → Secrets and variables → Actions 添加 EARTHDATA_TOKEN（IMERG 检验用，没有时只显示预测）。
+# 实时结果保存在 Actions 缓存中（rt-state-*），缓存丢失时从下一次运行重新累积。
+name: Update site
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "web/static/**", "tools/build_site.sh", ".github/workflows/site.yml"]
+  schedule:
+    - cron: "23 * * * *"   # 每小时第 23 分钟（UTC）；GitHub 的定时任务可能延迟几分钟到几十分钟
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "回算起报时刻（UTC，YYYYmmddHHMM，整点或半点）。留空 = 最新"
+        required: false
+        default: ""
+      end:
+        description: "回算结束时刻（含，最多 48 个起报时刻）。留空 = 与开始相同"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write   # 删除旧的状态缓存
+
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      WORK_DIR: ${{ github.workspace }}/work
+      KEEP_HOURS: "24"
+      OBS_SOURCE: imerg
+      TF_CPP_MIN_LOG_LEVEL: "3"
+      UPDATE: ${{ github.event_name != 'push' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore realtime state
+        uses: actions/cache/restore@v4
+        with:
+          path: work
+          key: rt-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rt-state-
+
+      - uses: actions/setup-python@v5
+        if: env.UPDATE == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install
+        if: env.UPDATE == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libnetcdf-dev netcdf-bin bzip2 > /dev/null
+          make -C bin/hisd2 > /dev/null
+          sed 's/^tensorflow\[and-cuda\]/tensorflow/' requirements.txt > "$RUNNER_TEMP/requirements.txt"
+          pip install -q -r "$RUNNER_TEMP/requirements.txt"
+
+      - name: Fetch data, forecast and export
+        if: env.UPDATE == 'true'
+        env:
+          EARTHDATA_TOKEN: ${{ secrets.EARTHDATA_TOKEN }}
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+        run: |
+          if [ -n "${START:-}" ]; then bash tools/site_update.sh "$START" "${END:-$START}"; else bash tools/site_update.sh; fi
+
+      - name: Save realtime state
+        if: always() && env.UPDATE == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work
+          key: rt-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Delete older state caches
+        if: env.UPDATE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: rt-state-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          gh cache list --repo "$GITHUB_REPOSITORY" --key rt-state- --limit 100 --json id,key \
+            --jq ".[] | select(.key != \"$KEEP\") | .id" \
+            | xargs -r -n1 gh cache delete --repo "$GITHUB_REPOSITORY" || true
+
+      - name: Assemble site
+        run: SITE_DATA="site/data work/rt_data" bash tools/build_site.sh _site
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  # 上传与发布分为两个 job：在同一个 job 里紧接着发布时，刚上传的 artifact 有时还查不到
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

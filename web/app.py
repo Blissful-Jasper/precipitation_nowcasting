@@ -8,6 +8,8 @@ import os
 import sys
 import threading
 import time
+import uuid
+from datetime import datetime, timedelta
 from functools import lru_cache
 
 import numpy as np
@@ -18,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from nowcast import obs as obsmod  # noqa: E402
+from nowcast import runner  # noqa: E402
 from nowcast import render, tiling, verify  # noqa: E402
 from nowcast import forecast as F  # noqa: E402
 from nowcast.config import (BANDS, DEFAULT_LAT0, DEFAULT_LON0, GRID_RES, LAT_MAX, LAT_MIN,  # noqa: E402
@@ -329,6 +332,105 @@ def download(issue: str, mode: str = "single", lat0: float = DEFAULT_LAT0, lon0:
     if not os.path.exists(path):
         raise HTTPException(404, "forecast not found")
     return FileResponse(path, filename=os.path.basename(path), media_type="application/x-netcdf")
+
+
+# ---------------------------------------------------------------------------
+# 数据可获取范围与“获取数据并预测”任务
+# ---------------------------------------------------------------------------
+JOBS_ENABLED = os.environ.get("ENABLE_JOBS", "1").strip() not in ("0", "false", "no")
+MAX_JOB_ISSUES = int(os.environ.get("MAX_JOB_ISSUES", "48"))
+_avail = {"t": 0.0, "v": None}
+_avail_lock = threading.Lock()
+_job = None
+_job_lock = threading.Lock()
+
+
+@app.get("/api/availability")
+def availability(refresh: bool = False):
+    """葵花数据（NOAA AWS）与观测（如 GPM IMERG）当前可获取的时间范围，缓存 5 分钟。"""
+    with _avail_lock:
+        if refresh or _avail["v"] is None or time.time() - _avail["t"] > 300:
+            h_err = None
+            try:
+                h_latest = runner.latest_issue()
+            except Exception as e:  # noqa: BLE001
+                h_latest, h_err = None, f"{type(e).__name__}: {e}"
+            o_latest = obs_source.latest()
+            _avail["v"] = {
+                "checked_utc": fmt(datetime.utcnow()),
+                "himawari": {"source": "NOAA AWS（noaa-himawari9）", "first_issue": fmt(runner.EARLIEST_ISSUE),
+                             "latest_issue": fmt(h_latest) if h_latest else None, "error": h_err},
+                "obs": {"source": settings.obs_source, "name": obs_source.label,
+                        "latest": fmt(o_latest) if o_latest else None,
+                        # 起报时刻 ≤ 此值时，6 个预报时次都已有观测
+                        "complete_issue": fmt(o_latest - timedelta(minutes=STEP_MIN * N_LEAD)) if o_latest else None,
+                        "error": obs_source.last_error if o_latest is None else None},
+                "jobs_enabled": JOBS_ENABLED, "max_issues": MAX_JOB_ISSUES,
+            }
+            _avail["t"] = time.time()
+        return _avail["v"]
+
+
+def _job_view(job):
+    return {k: v for k, v in job.items() if k not in ("cancel",)} if job else None
+
+
+def _run_job(job, issues, modes, lat0, lon0):
+    def progress(done, total, msg):
+        job.update(done=done, total=total, message=msg)
+        job["log"] = (job["log"] + [f"{datetime.utcnow():%H:%M:%S} {msg}"])[-40:]
+    try:
+        res = runner.run(issues, settings, get_predictor, modes=modes, lat0=lat0, lon0=lon0,
+                         regions=load_regions() if "legacy" in modes else None,
+                         prune_downloaded=os.environ.get("PRUNE_DOWNLOADED", "0") == "1",
+                         progress=progress, cancelled=lambda: job["cancel"])
+        job.update(status="done", result=res,
+                   message=f"完成 {len(res['done'])} 个起报时刻" + (f"，失败 {len(res['failed'])} 个" if res["failed"] else ""))
+    except Exception as e:  # noqa: BLE001
+        job.update(status="failed", message=f"{e}")
+    job["finished_utc"] = fmt(datetime.utcnow())
+
+
+@app.post("/api/jobs")
+def start_job(start: str, end: str = None, lat0: float = DEFAULT_LAT0, lon0: float = DEFAULT_LON0):
+    """获取 [start, end] 内各起报时刻所需的葵花数据并预测（一次只运行一个任务）。"""
+    global _job
+    if not JOBS_ENABLED:
+        raise HTTPException(403, "此服务未开启数据获取（ENABLE_JOBS=0）")
+    try:
+        issues = runner.issue_range(parse_issue_or_400(start), parse_issue_or_400(end or start))
+    except runner.RunError as e:
+        raise HTTPException(400, str(e))
+    if issues[0] < runner.EARLIEST_ISSUE:
+        raise HTTPException(400, f"最早的起报时刻为 {fmt(runner.EARLIEST_ISSUE)}")
+    if len(issues) > MAX_JOB_ISSUES:
+        raise HTTPException(400, f"一次最多 {MAX_JOB_ISSUES} 个起报时刻（所选 {len(issues)} 个）")
+    latest = availability()["himawari"]["latest_issue"]
+    if latest and fmt(issues[-1]) > latest:
+        latest = availability(refresh=True)["himawari"]["latest_issue"]
+        if latest and fmt(issues[-1]) > latest:
+            raise HTTPException(400, f"葵花数据目前最新到 {latest}，所选结束时刻还没有数据")
+    modes = [m for m in os.environ.get("PRED_MODES", "single mosaic").split() if m in F.MODES]
+    with _job_lock:
+        if _job and _job["status"] == "running":
+            raise HTTPException(409, "已有任务在运行，请等待完成或取消")
+        _job = {"id": uuid.uuid4().hex[:8], "status": "running", "issues": [F.issue_str(t) for t in issues],
+                "start": fmt(issues[0]), "end": fmt(issues[-1]), "modes": modes, "done": 0, "total": 0,
+                "message": "开始", "log": [], "result": None, "created_utc": fmt(datetime.utcnow()), "cancel": False}
+        threading.Thread(target=_run_job, args=(_job, issues, modes, lat0, lon0), daemon=True).start()
+        return _job_view(_job)
+
+
+@app.get("/api/jobs/current")
+def current_job():
+    return _job_view(_job)
+
+
+@app.post("/api/jobs/cancel")
+def cancel_job():
+    if _job and _job["status"] == "running":
+        _job["cancel"] = True
+    return _job_view(_job)
 
 
 @app.get("/api/health")
