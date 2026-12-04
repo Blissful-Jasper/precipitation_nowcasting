@@ -4,281 +4,205 @@
 Created on Thu Jul 20 17:31:47 2023
 
 @author: xpji
+
+将一个时次目录下的葵花 HSD 原始数据（*.DAT.bz2）解压、转换为规则经纬度网格的
+NetCDF，并把各波段合并为一个文件：
+    <temp_nc_path>/<YYYYMMDD>/NC_HS_H09_<YYYYMMDD>_<HHMM>_FLDK_R100.nc
+
+成功时退出码为 0 并打印 'all files haved converted finish'，否则退出码非 0。
 """
 import argparse
 import os
 import re
-import subprocess
-import json
-import xarray as xr
-import numpy as np
 import shutil
-import time
+import subprocess
+import sys
 from datetime import datetime
+
+import xarray as xr
+
+BANDS = ["B08", "B09", "B10", "B11", "B13", "B14", "B16"]
+TARGET_VARS = ['tbb_' + b[1:] for b in BANDS]
+
+# 输出网格：0–45°N, 100–145°E, 0.1°
+LAT_END = 45
+LON_START = 100
+GRID_SCALE = 0.1
+GRID_SIZE = 451
+
+
+def find_executable(bin_path, rel_path, fallback=None):
+    """优先使用 bin_path 下的程序，否则在 PATH 中查找 fallback。"""
+    candidate = os.path.join(bin_path.strip(), rel_path)
+    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        return candidate
+    if fallback:
+        found = shutil.which(fallback)
+        if found:
+            return found
+    raise FileNotFoundError(
+        f"Executable not found: {candidate}" + (f" (and '{fallback}' not in PATH)" if fallback else ""))
+
 
 class DataConverter:
     def __init__(self, root_path, temp_path, temp_nc_path, bin_path):
         """
-        Initialize the DataConverter object.
-
         Parameters:
-            root_path (str): Path to the root directory of input data.
-            temp_path (str): Path to the temporary directory for intermediate files.
-            temp_nc_path (str): Path to the directory for storing final NetCDF files.
-            bin_path (str): Path to the directory containing bzip2 and hisd2netcdf binaries.
+            root_path (str): 某一时次原始数据目录。
+            temp_path (str): 中间文件临时目录（每次运行会被清空）。
+            temp_nc_path (str): 最终 NetCDF 存放目录。
+            bin_path (str): 包含 hisd2/hisd2netcdf（以及可选 bzip2）的目录。
         """
         self.root_path = root_path
         self.temp_path = temp_path
         self.temp_nc_path = temp_nc_path
-        self.bin_path = bin_path
-        self.last_root_path = None
+        self.bzip2 = find_executable(bin_path, 'bzip2', fallback='bzip2')
+        self.hisd2netcdf = find_executable(bin_path, 'hisd2/hisd2netcdf')
+        self.errors = []
 
     def clear_temp_dir(self):
-        """
-        Clear the temporary directory and recreate it if the root path has changed.
-        """
-        if self.root_path != self.last_root_path:
-            shutil.rmtree(self.temp_path)
-            os.makedirs(self.temp_path)
-            self.last_root_path = self.root_path
+        """清空临时目录。"""
+        shutil.rmtree(self.temp_path, ignore_errors=True)
+        os.makedirs(self.temp_path, exist_ok=True)
 
     def decompress_file(self, source_path, unzip_file_path):
-        """
-        Decompresses a .bz2 file to a target path.
-
-        Parameters:
-            source_path (str): Path to the source .bz2 file.
-            unzip_file_path (str): Path to the target decompressed file.
-        """
         try:
             with open(unzip_file_path, 'wb') as output_file:
-                subprocess.run([os.path.join(self.bin_path.strip(), 'bzip2'), '-d', '-k', '-c', source_path],
+                subprocess.run([self.bzip2, '-d', '-k', '-c', source_path],
                                check=True, shell=False, stdout=output_file)
+            return True
         except subprocess.CalledProcessError as e:
-            print(f"Error decompressing {source_path}: {e}")
+            msg = f"Error decompressing {source_path}: {e}"
+            print(msg)
+            self.errors.append(msg)
+            if os.path.exists(unzip_file_path):
+                os.remove(unzip_file_path)
+            return False
 
-    def run_conversion_command(self, cmd, output_file_path):
-        """
-        Runs the conversion command using subprocess.
-
-        Parameters:
-            cmd (list): List containing the command and arguments.
-            output_file_path (str): Path to the output NetCDF file.
-        """
+    def run_conversion_command(self, cmd):
         try:
             subprocess.run(cmd, check=True)
-        except subprocess.CalledProcessError:
-            pass
-
-    def convert_data(self, output_file_path, lat_end, lon_start, grid_scale, bands):
-        """
-        Converts source files to NetCDF format.
-
-        Parameters:
-            output_dir (str): Directory where the output NetCDF files will be saved.
-            lat_end (float): Ending latitude for conversion.
-            lon_start (float): Starting longitude for conversion.
-            grid_scale (float): Grid scale for conversion.
-            bands (list): List of bands to be included in the conversion.
-        """
-        if not os.path.exists(self.root_path):
-            return
-
-        for root, _, _ in os.walk(self.root_path):
-            datas = sorted(os.listdir(root))
-
-            if not datas:
-                continue
-
-            for data_name in datas:
-                file_path = os.path.join(root, data_name)
-
-                if file_path.endswith(".bz2") and "R20" in file_path:
-                    unzip_file_path = os.path.join(self.temp_path, data_name.replace(".bz2", ""))
-
-                    if os.path.exists(unzip_file_path):
-                        try:
-                            with open(unzip_file_path, 'rb'):
-                                pass
-                        except IOError:
-                            os.remove(unzip_file_path)
-                        else:
-                            continue
-
-                    self.decompress_file(file_path, unzip_file_path)
-
-                    if unzip_file_path.endswith(".DAT") and not unzip_file_path.endswith(".nc"):
-                        file_p = os.path.basename(unzip_file_path)
-                        output_file_name = re.search(r"HS_(.*)", file_p).group(0).replace(".DAT", ".nc")
-
-                        band_number = re.search(r"B(\d{2})", output_file_name).group(0)
-                        output_file_path = os.path.join(self.temp_path, output_file_name)
-
-                        if band_number in bands and not os.path.exists(output_file_path):
-                            cmd = [
-                                os.path.join(self.bin_path.strip(), "hisd2/hisd2netcdf"),
-                                "-width", "451",
-                                "-height", "451",
-                                "-lat", str(lat_end),
-                                "-lon", str(lon_start),
-                                "-dlat", str(grid_scale),
-                                "-dlon", str(grid_scale),
-                                "-i", unzip_file_path,
-                                "-o", output_file_path
-                            ]
-                            self.run_conversion_command(cmd, output_file_path)
-
-    def check_data_quality(self, filename):
-        """
-        Check the quality of a NetCDF file and remove it if quality criteria are not met.
-
-        Parameters:
-            filename (str): Path to the NetCDF file to be checked.
-
-        Returns:
-            bool: True if the file meets quality criteria, False otherwise.
-        """
-        try:
-            ds = xr.open_dataset(filename)
-            target_vars = ['tbb_08', 'tbb_09', 'tbb_10', 'tbb_11', 'tbb_13', 'tbb_14', 'tbb_16']
-            if all(var in ds.data_vars for var in target_vars):
-                ds.close()
-                return True
-            else:
-                os.remove(filename)
-                return False
-        except:
-            os.remove(filename)
+            return True
+        except subprocess.CalledProcessError as e:
+            msg = f"Error running {' '.join(cmd)}: {e}"
+            print(msg)
+            self.errors.append(msg)
             return False
+
+    def convert_data(self, lat_end, lon_start, grid_scale, bands):
+        """解压并逐个分段文件转换为 NetCDF（写入 temp_path）。"""
+        if not os.path.exists(self.root_path):
+            raise FileNotFoundError(f"Input folder not found: {self.root_path}")
+
+        for root, _, files in os.walk(self.root_path):
+            for data_name in sorted(files):
+                # 红外波段为 2km 分辨率（R20）
+                if not (data_name.endswith(".bz2") and "R20" in data_name):
+                    continue
+                band_match = re.search(r"_(B\d{2})_", data_name)
+                if not band_match or band_match.group(1) not in bands:
+                    continue
+
+                file_path = os.path.join(root, data_name)
+                unzip_file_path = os.path.join(self.temp_path, data_name[:-len(".bz2")])
+                output_file_name = re.search(r"HS_.*", os.path.basename(unzip_file_path)).group(0)
+                output_file_name = output_file_name.replace(".DAT", ".nc")
+                output_file_path = os.path.join(self.temp_path, output_file_name)
+                if os.path.exists(output_file_path):
+                    continue
+
+                if not self.decompress_file(file_path, unzip_file_path):
+                    continue
+
+                cmd = [
+                    self.hisd2netcdf,
+                    "-width", str(GRID_SIZE),
+                    "-height", str(GRID_SIZE),
+                    "-lat", str(lat_end),
+                    "-lon", str(lon_start),
+                    "-dlat", str(grid_scale),
+                    "-dlon", str(grid_scale),
+                    "-i", unzip_file_path,
+                    "-o", output_file_path,
+                ]
+                self.run_conversion_command(cmd)
+                # 解压后的 DAT 很大，转换后立即删除
+                os.remove(unzip_file_path)
 
     def combine_nc_files(self, bands):
         """
-        Combine NetCDF files and save the combined data to target directory.
-
-        Parameters:
-            output_dir (str): Directory where the combined NetCDF files will be saved.
-            bands (list): List of bands to be included in the combined files.
-            temp_nc_path (str): Path to the directory for storing final NetCDF files.
+        将同一时次各波段、各分段的 NetCDF 合并为一个文件，并复制到 temp_nc_path/<date>/。
+        返回生成的文件路径列表。
         """
-        for root, _, _ in os.walk(self.temp_path):
-            datas = sorted(os.listdir(root))
-            filtered_files = [os.path.join(root, data_name) for data_name in datas if
-                              data_name.endswith('.nc') and not data_name.startswith('NC')]
+        filtered_files = sorted(
+            os.path.join(self.temp_path, f) for f in os.listdir(self.temp_path)
+            if f.endswith('.nc') and not f.startswith('NC'))
+        if not filtered_files:
+            raise RuntimeError(f"No converted segment files found in {self.temp_path}")
 
-            prefix_dict = {}
-            for file_path in filtered_files:
-                prefix = "_".join(os.path.splitext(os.path.basename(file_path))[0].split('_')[:-4])
+        # 文件名形如 HS_H09_20230621_0600_B08_FLDK_R20_S0110.nc，前缀 = HS_H09_20230621_0600
+        prefix_dict = {}
+        for file_path in filtered_files:
+            prefix = "_".join(os.path.basename(file_path).split('_')[:4])
+            prefix_dict.setdefault(prefix, []).append(file_path)
 
-                if prefix in prefix_dict:
-                    prefix_dict[prefix].append(file_path)
-                else:
-                    prefix_dict[prefix] = [file_path]
+        outputs = []
+        for prefix, prefix_files in prefix_dict.items():
+            date_str, time_str = prefix.split('_')[2:4]
+            obs_time = datetime.strptime(f"{date_str}_{time_str}", '%Y%m%d_%H%M')
 
-            for key, prefix_files in prefix_dict.items():
-                concatenated_data = {}
+            concatenated_data = {}
+            for band in bands:
+                band_files = sorted(f for f in prefix_files if f"_{band}_" in os.path.basename(f))
+                region_data = None
+                for file_nc in band_files:
+                    with xr.open_dataset(file_nc) as data:
+                        tbb = data['tbb'].sortby('latitude').load()
+                    region_data = tbb if region_data is None else region_data.combine_first(tbb)
+                if region_data is not None:
+                    concatenated_data['tbb_' + band[1:]] = region_data
 
-                for band in bands:
-                    band_filtered_files = sorted(list(filter(lambda data_name: f"_{band}_" in data_name, prefix_files)))
-                    if len(band_filtered_files) > 0:
-                        region_data = None
-                        for file_nc in band_filtered_files:
-                            data = xr.open_dataset(file_nc).sortby('latitude')
-                            if region_data is None:
-                                region_data = xr.DataArray(data['tbb'], coords=data.coords)
-                            else:
-                                region_data = region_data.combine_first(data['tbb'])
-                            data.close()
+            missing = [v for v in TARGET_VARS if v not in concatenated_data]
+            if missing:
+                raise RuntimeError(f"{prefix}: missing bands {missing}")
 
-                        concatenated_data['tbb_' + f"{band}"[1:]] = region_data
-                        time_str = re.search(r"2(.*)", key).group(0)
-                        time = datetime.strptime(time_str, '%Y%m%d_%H%M')
+            file_name = f"NC_{prefix}_FLDK_R100.nc"
+            output_nc_path = os.path.join(self.temp_path, file_name)
+            xr.Dataset(concatenated_data, coords={'time': obs_time}).to_netcdf(output_nc_path)
 
-                output_nc_path = os.path.join(self.temp_path, 'NC_' + "_".join(
-                    os.path.basename(file_nc).split("_")[0:4]) + "_FLDK_R100.nc")
+            output_date_dir = os.path.join(self.temp_nc_path, date_str)
+            os.makedirs(output_date_dir, exist_ok=True)
+            target_path = os.path.join(output_date_dir, file_name)
+            # 写到临时名再改名，避免其他步骤读到写了一半的文件
+            tmp_target = target_path + ".part"
+            shutil.copyfile(output_nc_path, tmp_target)
+            os.replace(tmp_target, target_path)
+            print(f"Saved {target_path}")
+            outputs.append(target_path)
+        return outputs
 
-                if not os.path.exists(output_nc_path):
-                    combined_dataset = xr.Dataset(concatenated_data, coords={'time': time})
-                    combined_dataset.to_netcdf(output_nc_path)
-
-                output_date_dir = os.path.join(self.temp_nc_path, os.path.basename(file_nc).split("_")[2]) 
-                if not os.path.exists(output_date_dir):
-                    os.makedirs(output_date_dir)
-
-                target_path = os.path.join(output_date_dir, 'NC_' + "_".join(
-                    os.path.basename(file_nc).split("_")[0:4]) + "_FLDK_R100.nc")
-
-                if not os.path.exists(target_path):
-                    shutil.copyfile(output_nc_path, target_path)
-               
 
 def main(root_path, temp_path, temp_nc_path, bin_path):
-    """
-    Main function to execute the data conversion process.
-
-    Parameters:
-        root_path (str): Path to the root directory of input data.
-        temp_path (str): Path to the temporary directory for intermediate files.
-        temp_nc_path (str): Path to the directory for storing final NetCDF files.
-        bin_path (str): Path to the directory containing bzip2 and hisd2netcdf binaries.
-    """
-
     converter = DataConverter(root_path, temp_path, temp_nc_path, bin_path)
-
-    # Clear the temporary directory
     converter.clear_temp_dir()
-
-    # Define the conversion parameters
-    bands = ["B08", "B09", "B10", "B11", "B13", "B14", "B16"]
-    lat_start = 0  # Starting latitude
-    lat_end = 45  # Ending latitude
-    lon_start = 100  # Starting longitude
-    lon_end = 145  # Ending longitude
-    grid_scale = 0.1  # Grid scale
-
-    # Perform data conversion
-    converter.convert_data(output_file_path=temp_path, lat_end=lat_end, lon_start=lon_start, grid_scale=grid_scale,
-                           bands=bands)
-
-    # Combine NetCDF files
-    converter.combine_nc_files( bands=bands)
+    converter.convert_data(lat_end=LAT_END, lon_start=LON_START, grid_scale=GRID_SCALE, bands=BANDS)
+    converter.combine_nc_files(bands=BANDS)
+    if converter.errors:
+        # 与原逻辑一致：有分段失败即视为本次转换失败，由 shell 重试或用前一时次补齐
+        raise RuntimeError(f"{len(converter.errors)} segment(s) failed, output may be incomplete")
     print('all files haved converted finish')
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--root_path", type=str, help="Path to the root directory of input data")
-    parser.add_argument("--temp_path", type=str, help="Path to the temporary directory for intermediate files")
-    parser.add_argument("--temp_nc_path", type=str, help="Path to the directory for storing final NetCDF files")
-    parser.add_argument("--bin_path", type=str, help="Path to the directory containing bzip2 and hisd2netcdf binaries")
+    parser.add_argument("--root_path", required=True, help="Path to the root directory of input data")
+    parser.add_argument("--temp_path", required=True, help="Path to the temporary directory for intermediate files")
+    parser.add_argument("--temp_nc_path", required=True, help="Path to the directory for storing final NetCDF files")
+    parser.add_argument("--bin_path", required=True, help="Path to the directory containing hisd2/hisd2netcdf")
     args = parser.parse_args()
 
-    root_path = args.root_path
-    temp_path = args.temp_path
-    temp_nc_path = args.temp_nc_path
-    bin_path = args.bin_path
-
-    main(root_path, temp_path, temp_nc_path, bin_path)
-
-
-
-
-ds = xr.open_dataset("/DatadiskExt/xpji/test_h9_nc/20240705/NC_HS_H09_20240705_0100_FLDK_R100.nc")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    try:
+        main(args.root_path, args.temp_path, args.temp_nc_path, args.bin_path)
+    except Exception as e:  # 让调用的 shell 通过退出码判断失败
+        print(f"Convert failed: {type(e).__name__}: {e}")
+        sys.exit(1)

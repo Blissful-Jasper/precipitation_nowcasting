@@ -1,0 +1,23 @@
+# 复制为 config.local.sh 后按本机情况修改（config.local.sh 不会被提交）。
+# 未设置的项使用 cf1.sh 中的默认值（均相对于仓库目录）。
+
+# 原始葵花 HSD 数据目录，结构为 <YYYYMMDD>/<HHMM>/*.DAT.bz2
+# export DATA_DIR=/DatadiskExt/xpji/hia9
+
+# 模型目录，需包含 model_unet.hdf5、scalerx.pkl、scalery.pkl
+# export MODEL_DIR=/DatadiskExt/xpji/jxp_deeplearn_model_code/modelconfig
+
+# 中间文件、预测结果、日志的根目录（默认为仓库目录）
+# export WORK_DIR=/DatadiskExt/xpji/nowcast_work
+
+# 出图目录（默认 $WORK_DIR/figure）
+# export FIG_DIR=/var/www/nowcast/figure
+
+# Python 解释器（需已安装 requirements.txt 中的依赖）
+# export PYTHON=/home/xpji/.conda/envs/tf-g/bin/python
+
+# 历史回放：从指定 UTC 时刻开始；不设置则为实时模式（当前 UTC 时间）
+# export CURRENT_TIME="20230621 0600"
+
+# 指定使用的 GPU
+# export CUDA_VISIBLE_DEVICES=0

@@ -1,166 +1,58 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on %(date)s
+@author: Jianpu
 
-@author: %(Jianpu)s
+调试工具：把单个葵花 HSD 分段文件（.DAT.bz2 或 .DAT）转换为 0–45°N、100–145°E、
+0.1° 网格的 NetCDF。
 
-@email: xianpuji@hhu.edu.cn
+用法：
+    python read_h9_single_file.py <input.DAT.bz2> <output.nc> [--hisd2netcdf PATH]
 """
-
-
-# import os
-# import re
-# import subprocess
-
-
-
-# def decompress_file( source_path, unzip_file_path):
-#         """
-#         Decompresses a .bz2 file to a target path.
-
-#         Parameters:
-#             source_path (str): Path to the source .bz2 file.
-#             unzip_file_path (str): Path to the target decompressed file.
-#         """
-#         try:
-#             with open(unzip_file_path, 'wb') as output_file:
-#                 subprocess.run(["/DatadiskExt/xpji/jxp_deeplearn_model_code/bin/bzip2", '-d', '-k', '-c', source_path],
-#                                check=True, shell=False, stdout=output_file)
-#         except subprocess.CalledProcessError as e:
-#             print(f"Error decompressing {source_path}: {e}")
-
-# def run_conversion_command( cmd, output_file_path):
-#         """
-#         Runs the conversion command using subprocess.
-
-#         Parameters:
-#             cmd (list): List containing the command and arguments.
-#             output_file_path (str): Path to the output NetCDF file.
-#         """
-#         try:
-#             subprocess.run(cmd, check=True)
-#         except subprocess.CalledProcessError:
-#             pass
-
-
-# file_path   =  r"/DatadiskExt/xpji/hia9/20230621/0000/Z_SATE_C_RJTD_20230621001239_HS_H09_20230621_0000_B01_FLDK_R10_S0110.DAT.bz2"
-
-# bin_path    = r"/DatadiskExt/xpji/jxp_deeplearn_model_code/bin/"
-
-# unzip_file_path = r'/DatadiskExt/xpji/hia9/20230621/0000/Z_SATE_C_RJTD_20230621001239_HS_H09_20230621_0000_B01_FLDK_R10_S0110.DAT'
-
-
-# output_file_path = r'/DatadiskExt/xpji/HS_H09_20230621_0000_B01_FLDK_R10_S0110.nc'
-
-# decompress_file(file_path, unzip_file_path)
-
-# file_basename = os.path.basename(unzip_file_path)
-
-# output_file_name = re.search(r"HS_(.*)", file_basename).group(0).replace(".DAT", ".nc")
-
-# band_number = re.search(r"B(\d{2})", output_file_name).group(0)
-
-# bands = ["B08", "B09", "B10", "B11", "B13", "B14", "B16"]
-# lat_start = 0  # Starting latitude
-# lat_end = 45  # Ending latitude
-# lon_start = 100  # Starting longitude
-# lon_end = 145  # Ending longitude
-# grid_scale = 0.1  # Grid scale
-
-
-# cmd = ["/DatadiskExt/xpji/jxp_deeplearn_model_code/bin/hisd2/hisd2netcdf",
-#                                 "-width", "451",
-#                                 "-height", "451",
-#                                 "-lat", str(lat_end),
-#                                 "-lon", str(lon_start),
-#                                 "-dlat", str(grid_scale),
-#                                 "-dlon", str(grid_scale),
-#                                 "-i", unzip_file_path,
-#                                 "-o", output_file_path]
-                      
-# run_conversion_command(cmd, output_file_path)
-
-
+import argparse
 import os
-import re
 import subprocess
+import sys
+import tempfile
+
+REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_HISD2NETCDF = os.path.join(REPO_DIR, "bin", "hisd2", "hisd2netcdf")
+
 
 def decompress_file(source_path: str, unzip_file_path: str) -> None:
-    """
-    Decompresses a .bz2 file to a target path.
+    with open(unzip_file_path, 'wb') as out:
+        subprocess.run(["bzip2", "-d", "-k", "-c", source_path], check=True, stdout=out)
 
-    Parameters:
-        source_path (str): Path to the source .bz2 file.
-        unzip_file_path (str): Path to the target decompressed file.
-    """
-    try:
-        # Use subprocess to call bzip2 for decompression
-        subprocess.run(
-            ["bzip2", "-d", "-k", "-c", source_path],
-            check=True,
-            stdout=open(unzip_file_path, 'wb')
-        )
-    except subprocess.CalledProcessError as e:
-        print(f"Error decompressing {source_path}: {e}")
-
-def run_conversion_command(cmd: list[str]) -> None:
-    """
-    Runs a conversion command using subprocess.
-
-    Parameters:
-        cmd (list): List containing the command and arguments.
-    """
-    try:
-        subprocess.run(cmd, check=True)
-    except subprocess.CalledProcessError:
-        print(f"Error running command: {' '.join(cmd)}")
 
 def main():
-    # Paths and parameters
-    file_path = r"/DatadiskExt/xpji/hia9/20230621/0000/Z_SATE_C_RJTD_20230621001239_HS_H09_20230621_0000_B01_FLDK_R10_S0110.DAT.bz2"
-    unzip_file_path = r"/DatadiskExt/xpji/hia9/20230621/0000/Z_SATE_C_RJTD_20230621001239_HS_H09_20230621_0000_B01_FLDK_R10_S0110.DAT"
-    output_file_path = r"/DatadiskExt/xpji/HS_H09_20230621_0000_B01_FLDK_R10_S0110.nc"
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("input", help="HSD file (.DAT.bz2 or .DAT)")
+    parser.add_argument("output", help="output NetCDF file")
+    parser.add_argument("--hisd2netcdf", default=DEFAULT_HISD2NETCDF, help="path to hisd2netcdf")
+    args = parser.parse_args()
 
-    # Decompress the file
-    decompress_file(file_path, unzip_file_path)
+    lat_end, lon_start, grid_scale, size = 45, 100, 0.1, 451
 
-    # Determine output file name and extract band number
-    file_basename = os.path.basename(unzip_file_path)
-    output_file_name = re.search(r"HS_(.*)", file_basename).group(0).replace(".DAT", ".nc")
-    band_number = re.search(r"B(\d{2})", output_file_name).group(0)
+    with tempfile.TemporaryDirectory() as tmp:
+        dat_path = args.input
+        if args.input.endswith(".bz2"):
+            dat_path = os.path.join(tmp, os.path.basename(args.input)[:-4])
+            decompress_file(args.input, dat_path)
 
-    # Define conversion parameters
-    bands = ["B08", "B09", "B10", "B11", "B13", "B14", "B16"]
-    lat_start = 0
-    lat_end = 45
-    lon_start = 100
-    lon_end = 145
-    grid_scale = 0.1
+        cmd = [
+            args.hisd2netcdf,
+            "-width", str(size), "-height", str(size),
+            "-lat", str(lat_end), "-lon", str(lon_start),
+            "-dlat", str(grid_scale), "-dlon", str(grid_scale),
+            "-i", dat_path, "-o", args.output,
+        ]
+        result = subprocess.run(cmd)
+    if result.returncode != 0:
+        print(f"Error running command: {' '.join(cmd)}")
+        return 1
+    print(f"Saved {args.output}")
+    return 0
 
-    # Conversion command
-    cmd = [
-        "/DatadiskExt/xpji/jxp_deeplearn_model_code/bin/hisd2/hisd2netcdf",
-        "-width", "451",
-        "-height", "451",
-        "-lat", str(lat_end),
-        "-lon", str(lon_start),
-        "-dlat", str(grid_scale),
-        "-dlon", str(grid_scale),
-        "-i", unzip_file_path,
-        "-o", output_file_path
-    ]
-
-    # Run conversion command
-    run_conversion_command(cmd)
 
 if __name__ == "__main__":
-    main()
-
-
-
-
-
-
-
-
+    sys.exit(main())

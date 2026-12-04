@@ -3,6 +3,7 @@
 import netCDF4 as nc
 import datetime
 import argparse
+import sys
 
 def update_time_in_ncfile(input_file, new_time):
     try:
@@ -22,9 +23,11 @@ def update_time_in_ncfile(input_file, new_time):
             # Save the changes
             dataset.sync()
             print(f"Time in {input_file} updated to {new_time}")
+        return True
 
     except Exception as e:
         print(f"Error updating time in {input_file}: {str(e)}")
+        return False
 
 def main():
     parser = argparse.ArgumentParser(description="Update time in a NetCDF file.")
@@ -35,7 +38,7 @@ def main():
     input_file = args.input_file
     new_time = args.new_time
 
-    update_time_in_ncfile(input_file, new_time)
+    sys.exit(0 if update_time_in_ncfile(input_file, new_time) else 1)
 
 if __name__ == "__main__":
     main()

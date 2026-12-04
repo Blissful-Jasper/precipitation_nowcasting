@@ -1,0 +1,17 @@
+# GPU 版 TensorFlow（Linux）：[and-cuda] 会通过 pip 自动安装匹配的 CUDA/cuDNN，
+# 只需要机器上装有 NVIDIA 驱动（nvidia-smi 可用）。
+# 无 GPU 的机器可改为 tensorflow-cpu。
+# 注意：模型为 .hdf5 格式，TF>=2.16 默认使用 Keras 3，若加载失败需安装与 TF 同版本的 tf_keras，
+#      或改用训练模型时的 TF 版本。scikit-learn 版本应与生成 scalerx/scalery.pkl 时一致。
+tensorflow[and-cuda]>=2.15
+xarray
+netCDF4
+numpy
+pandas
+scipy
+scikit-learn
+joblib
+metpy
+matplotlib
+cartopy
+cmaps

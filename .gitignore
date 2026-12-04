@@ -1,0 +1,27 @@
+# 本机配置
+config.local.sh
+
+# 编译产物（用 setup.sh 或 bin/hisd2 下 make 生成）
+bin/hisd2/*.o
+bin/hisd2/hisd2netcdf
+
+# 运行时生成的数据与日志
+data/
+temp/
+temp_nc/
+model_input_nc/
+model_3hour_prediction/
+figure/
+time_log/
+time_log2/
+time_log3/
+logs/
+*.part
+
+# 模型文件（体积大，单独分发）
+modelconfig/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
