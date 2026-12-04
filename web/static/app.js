@@ -211,7 +211,8 @@ async function loadVerify() {
   try {
     S.verify = await api("api/verify?" + qs());
     const v = S.verify, nAvail = v.obs_available.filter(Boolean).length;
-    $("obsHint").textContent = `观测：${v.obs_name}，可用 ${nAvail}/${v.obs_available.length} 个时次`;
+    $("obsHint").textContent = `观测：${v.obs_name}，可用 ${nAvail}/${v.obs_available.length} 个时次`
+      + (v.obs_error ? `（${v.obs_error}）` : "");
     $("statBox").textContent = `${v.bbox[0]}–${v.bbox[1]}°N, ${v.bbox[2]}–${v.bbox[3]}°E，${v.n_points} 个格点`;
   } catch (e) {
     S.verify = null;

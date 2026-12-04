@@ -15,7 +15,9 @@ services:
       - ${MODEL_HOST_DIR:-./modelconfig}:/models:ro
       - ${WORK_HOST_DIR:-./work}:/work
     environment:
-      OBS_SOURCE: ${OBS_SOURCE:-cmorph}
+      OBS_SOURCE: ${OBS_SOURCE:-imerg}
+      IMERG_RUN: ${IMERG_RUN:-early}
+      EARTHDATA_TOKEN: ${EARTHDATA_TOKEN:-}
     restart: unless-stopped
 
   pipeline:

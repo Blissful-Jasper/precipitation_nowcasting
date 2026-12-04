@@ -97,7 +97,7 @@ create_directory() {
 
 # 供 Python（nowcast 包、网页服务）读取的同名环境变量
 export WORK_DIR="$work_dir" MODEL_DIR="$model_dir" DATA_DIR="$data_dir" OBS_DIR="$obs_dir"
-export OBS_SOURCE="${OBS_SOURCE:-cmorph}"
+export OBS_SOURCE="${OBS_SOURCE:-imerg}"
 
 for _d in "$temp_path" "$temp_nc_path" "$model_input_path" "$model_predict_path" \
           "$fig_path" "$time_log" "$time_log2" "$time_log3"; do

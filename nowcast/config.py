@@ -4,7 +4,7 @@
     WORK_DIR    中间文件、预测结果的根目录（默认：仓库目录）
     MODEL_DIR   模型目录（默认：<仓库>/modelconfig）
     OBS_DIR     观测降水缓存目录（默认：$WORK_DIR/obs）
-    OBS_SOURCE  观测来源：cmorph | local | none（默认 cmorph）
+    OBS_SOURCE  观测来源：imerg | cmorph | local | none（默认 imerg，与模型训练标签一致）
 """
 import os
 from dataclasses import dataclass
@@ -82,5 +82,5 @@ def get_settings():
         work_dir=work,
         model_dir=_path("MODEL_DIR", REPO_DIR / "modelconfig"),
         obs_dir=_path("OBS_DIR", work / "obs"),
-        obs_source=os.environ.get("OBS_SOURCE", "cmorph").strip().lower(),
+        obs_source=os.environ.get("OBS_SOURCE", "imerg").strip().lower(),
     )

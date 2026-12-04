@@ -30,8 +30,11 @@
 # 是否用 matplotlib 出静态 PNG（网页不依赖）
 # export PLOT_FIGURES=1
 
-# 观测（检验用）：cmorph（NOAA 公开数据，自动下载，约滞后数月）| local（OBS_DIR 中的标准格式文件）| none
-# export OBS_SOURCE=cmorph
+# 观测（检验用）：imerg（NASA GPM IMERG，与训练标签一致，需 Earthdata 令牌）
+#               | cmorph（NOAA 公开数据，无需账号，约滞后数月）| local（OBS_DIR 中的标准格式文件）| none
+# export OBS_SOURCE=imerg
+# export IMERG_RUN=early          # early（约 4 小时延迟）| late（约 14 小时）| final（约 3.5 个月）
+# export EARTHDATA_TOKEN=...      # 令牌只放在本文件（已在 .gitignore 中），不要提交
 # export OBS_DIR=/data/obs
 
 # 网页服务

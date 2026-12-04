@@ -17,7 +17,7 @@ model_input_nc/<YYYYMMDD>/Model_input_<t0>-<t5>_FLDK_R100.nc   0–45°N, 100–
 model_3hour_prediction/<YYYYMMDD>/NC_Pred_<t0>-<t5>_R100_f30_<模式>.nc   未来 6 个时次（3 小时）
         │
         ├─ 网页服务 web/app.py：选择起报时间 / 模式 / 区域，按需运行预测，叠加观测检验
-        └─ 观测（检验用）：NOAA CMORPH 按需下载，或本地观测文件 → obs/
+        └─ 观测（检验用）：GPM IMERG（与训练标签一致）或 NOAA CMORPH 按需下载，或本地观测文件 → obs/
 ```
 
 预测模式：
@@ -38,7 +38,7 @@ model_3hour_prediction/<YYYYMMDD>/NC_Pred_<t0>-<t5>_R100_f30_<模式>.nc   未�
 | CPU / 内存 | 4 核 / 8 GB 以上即可。单区域推理约 0.1 s，全区域 49 块约 2 s（CPU） |
 | GPU | 可选。推理计算量很小，GPU 只能节省几秒；耗时主要在步骤 1 的数据转换（约 15 s/时次） |
 | 磁盘 | 原始数据约 57 MB/时次（只保留 S02–S05 分段）；中间文件约 6 MB/时次；Docker 镜像约 4.2 GB（CPU） |
-| 网络 | 部署时需要下载依赖；运行时只有“按需下载 CMORPH 观测”和“在线底图”需要联网，其余可完全离线 |
+| 网络 | 部署时需要下载依赖；运行时只有“按需下载观测（IMERG / CMORPH）”和“在线底图”需要联网，其余可完全离线 |
 
 ## 3. 方式 A：Docker 部署（推荐，换机器最省事）
 
@@ -64,7 +64,7 @@ cd precipitation_nowcasting && mkdir -p modelconfig
 cp .env.example .env
 ```
 
-编辑 `.env`，至少设置 `DATA_HOST_DIR`（葵花原始数据目录）。
+编辑 `.env`，至少设置 `DATA_HOST_DIR`（葵花原始数据目录）；需要观测检验时设置 `EARTHDATA_TOKEN`（见 §6.2）。
 
 ### 3.2 构建与启动
 
@@ -201,17 +201,40 @@ sudo systemctl enable --now nowcast-web
 
 环境变量 `OBS_SOURCE`：
 
-- `cmorph`（默认）：NOAA CMORPH CDR，30 分钟、8 km，AWS 公开数据，网页按需下载并插值到 0.1°，缓存在 `obs/`。
-  **CMORPH CDR 是再处理产品，约滞后数月**，只适合历史个例检验。
-- `local`：只读取 `OBS_DIR` 中已有的标准格式文件。实时检验可把 GPM IMERG Early（约 4 小时延迟，需 NASA Earthdata 账号）、
-  CMPAS 融合降水等转换为标准格式放入 `OBS_DIR`：
+- `imerg`（默认）：NASA GPM IMERG V07，30 分钟、0.1°，**与模型训练时的降水标签一致**。网页按需从 GES DISC 下载，
+  裁剪并插值到本系统网格，缓存在 `obs/`。`IMERG_RUN` 选择版本：
+
+  | `IMERG_RUN` | 延迟 | 用途 |
+  |---|---|---|
+  | `early`（默认） | 约 4 小时 | 准实时检验 |
+  | `late` | 约 14 小时 | 次日检验 |
+  | `final` | 约 3.5 个月 | 精度最高，历史个例检验 |
+
+  需要 NASA Earthdata 令牌（不需要密码）：
+  1. 登录 <https://urs.earthdata.nasa.gov>（没有账号先免费注册）；
+  2. **Applications → Authorized Apps → Approve More Applications**，授权 **NASA GESDISC DATA ARCHIVE**（只需一次，否则下载返回 401）；
+  3. **Generate Token** 生成令牌（有效期约 60 天，到期后重新生成）；
+  4. Docker 部署写入 `.env` 的 `EARTHDATA_TOKEN=`；直接安装写入 `config.local.sh`：`export EARTHDATA_TOKEN=...`。
+     两个文件都在 `.gitignore` 中，不要提交到仓库。
+
+  令牌缺失或过期时，网页“观测”提示中会显示“认证失败”。命令行检查：
+
+  ```bash
+  .venv/bin/python -m nowcast.obs 202306210500 202306211030
+  ```
+
+- `cmorph`：NOAA CMORPH CDR，30 分钟、8 km，AWS 公开数据，**无需账号**，按需下载并插值到 0.1°。
+  CMORPH CDR 是再处理产品，约滞后数月，只适合历史个例检验；与训练标签不同源，评分会略有差别。
+- `local`：只读取 `OBS_DIR` 中已有的标准格式文件，可用于 CMPAS 融合降水等其他观测：
   - 文件：`OBS_DIR/<YYYYMMDD>/OBS_<来源>_<YYYYMMDD>_<HHMM>.nc`，`HHMM` 为 30 分钟累积时段的开始时刻；
   - 变量：`precip(lat, lon)`，单位 mm/h；不在 0.1° 网格上时会自动插值；
   - 可直接调用 `nowcast.obs.write_std(path, precip, source, time, lat, lon)` 生成。
 - `none`：不做检验。
 
-> 时间约定：预测文件中的时间同样按 30 分钟时段的开始时刻标注（输入最后一个时次为 05:30 时，第一个预报时次标为 06:00）。
-> 训练时的标签约定如有不同，请告知以调整检验的对齐方式。
+下载失败的时次会记一个 `.missing` 标记，30 分钟内不再重试（尚未发布的数据不会被反复请求）；认证失败不记标记。
+
+> 时间约定：预测文件中的时间按 30 分钟时段的开始时刻标注（输入最后一个时次为 05:30 时，第一个预报时次标为 06:00），
+> 与 IMERG 文件名中的开始时刻（`S060000`）对齐。训练时的标签约定如有不同，请告知以调整检验的对齐方式。
 
 ## 7. 网页使用
 
@@ -243,6 +266,7 @@ sudo systemctl enable --now nowcast-web
   - 网页服务。
 - 容器内与宿主机（Python 3.13）对同一起报时次的预测结果逐格点完全一致。
 - 网页在 Chromium 中各功能可用，无前端报错。
+- IMERG Early 观测（2023-06-21）下载、裁剪、插值和网页检验。
 - 模型（Keras 2.4 保存）在 TF 2.22 下通过 tf_keras 正确加载；scaler（scikit-learn 1.3 保存）在 1.9 下正确读取。
 
 未测试：GPU 镜像的实际运行（构建方式与 CPU 版相同，只多安装 CUDA 库）、Windows / macOS、实时数据接入。
@@ -253,6 +277,7 @@ sudo systemctl enable --now nowcast-web
 - **scikit-learn 版本警告**：scaler 为 1.3 版本保存，代码已屏蔽该警告；StandardScaler 只含均值和方差，跨版本读取结果一致。
 - **离线服务器**：网页所需的前端库和底图已放在 `web/static/`，无需联网；Docker 镜像构建时已缓存出图用的海岸线。
   离线时观测只能用 `local` 来源。
+- **IMERG 下载返回 401 / 认证失败**：检查 `EARTHDATA_TOKEN` 是否过期，以及是否在 Earthdata 中授权了 NASA GESDISC DATA ARCHIVE（§6.2）。
 - **地图边界**：底图来自 Natural Earth，不是中国标准地图。正式业务展示请用带审图号的标准地图数据替换
   `web/static/basemap.geojson`（GeoJSON，`properties.kind` 取 `coast` / `border` / `province`）。
 - **反向代理 / HTTPS**：网页只用相对路径，可直接放在 nginx 的子路径下，例如 `location /nowcast/ { proxy_pass http://127.0.0.1:8000/; }`。

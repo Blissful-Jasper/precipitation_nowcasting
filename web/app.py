@@ -24,7 +24,6 @@ from nowcast.config import (BANDS, DEFAULT_LAT0, DEFAULT_LON0, GRID_RES, LAT_MAX
                             LON_MAX, LON_MIN, N_LEAD, STEP_MIN, TILE, get_settings, grid_lat, grid_lon)
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-OBS_NAMES = {"cmorph": "NOAA CMORPH CDR（30 分钟，8 km→0.1°）", "local": "本地观测文件", "none": "未配置"}
 
 settings = get_settings()
 obs_source = obsmod.get_source(settings)
@@ -143,7 +142,7 @@ def meta():
         "legacy_tiles": [window_box(i, j) for i, j in tiling.legacy_tiles(regions)] if regions is not None else [],
         "mosaic_tiles": [window_box(i, j) for i, j in tiling.mosaic_tiles()],
         "default": {"lat0": DEFAULT_LAT0, "lon0": DEFAULT_LON0},
-        "obs_source": settings.obs_source, "obs_name": OBS_NAMES.get(settings.obs_source, settings.obs_source),
+        "obs_source": settings.obs_source, "obs_name": obs_source.label,
         "model_files_ok": model_ok,
         "model": _predictor.describe() if _predictor else ("未加载（首次预测时加载）" if model_ok else "缺少模型文件"),
     }
@@ -280,8 +279,9 @@ def verify_forecast(issue: str, mode: str = "single", lat0: float = DEFAULT_LAT0
     return {
         "bbox": box, "n_points": int(pred[0].size),
         "thresholds": verify.DEFAULT_THRESHOLDS,
-        "obs_source": settings.obs_source, "obs_name": OBS_NAMES.get(settings.obs_source, settings.obs_source),
+        "obs_source": settings.obs_source, "obs_name": obs_source.label,
         "obs_available": [bool(a) for a in avail],
+        "obs_error": None if avail.all() else obs_source.last_error,
         "series": {
             "times": [fmt(x) for x in all_times],
             "n_input": len(in_times),

@@ -20,7 +20,7 @@ mkdir -p modelconfig   # 放入 model_unet.hdf5、scalerx.pkl、scalery.pkl、re
 ```
 
 ```bash
-cp .env.example .env   # 设置 DATA_HOST_DIR 等
+cp .env.example .env   # 设置 DATA_HOST_DIR、EARTHDATA_TOKEN 等
 ```
 
 ```bash
@@ -73,5 +73,6 @@ modelconfig/            模型文件（不在仓库中）
 ## 注意
 
 - 模型由 Keras 2.4 保存（`.hdf5`）。TensorFlow ≥ 2.16 默认的 Keras 3 无法读取，需要安装同版本的 `tf_keras`（requirements 中已包含）。
-- 观测检验默认使用 NOAA CMORPH CDR（公开数据，约滞后数月，适合历史检验）；实时检验需配置其他观测源，见 [docs/DEPLOY.md](docs/DEPLOY.md#62-观测降水检验用)。
+- 观测检验默认使用 NASA GPM IMERG（与训练标签一致，Early 版约 4 小时延迟），需要在 `.env` 中设置 Earthdata 令牌 `EARTHDATA_TOKEN`；
+  没有账号时可改用 NOAA CMORPH（`OBS_SOURCE=cmorph`，无需账号，约滞后数月）。见 [docs/DEPLOY.md](docs/DEPLOY.md#62-观测降水检验用)。
 - 网页底图来自 Natural Earth，不是中国标准地图。
