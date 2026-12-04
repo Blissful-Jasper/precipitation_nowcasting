@@ -3,7 +3,8 @@
 强对流降水的短临预报：用葵花 9 号（Himawari-9）过去 3 小时的 7 个红外通道亮温，
 通过 U-Net 预测未来 3 小时（每 30 分钟一个时次）的降水；附带网页展示和观测检验。
 
-**在线演示：<https://blissful-jasper.github.io/precipitation_nowcasting/>**（2023-06-21 个例，静态页面，结果为预先计算；在线运行预测、任意区域和单点查询需部署完整版）
+**在线网站：<https://blissful-jasper.github.io/precipitation_nowcasting/>**：每小时自动更新最新预测（NOAA 葵花 9 号近实时数据），GPM IMERG 发布后自动检验；
+另有 2023-06-21 个例。可在 GitHub Actions 中回算任意时段（见 [docs/DEPLOY.md §7.1](docs/DEPLOY.md#71-github-pages-网站近实时--个例)）。
 
 [![网页概览](docs/images/web_overview.png)](https://blissful-jasper.github.io/precipitation_nowcasting/)
 
@@ -11,7 +12,9 @@
   原 16 块直接拼接（仅作对比）。
 - **网页**：选择起报时间、模式、区域，按需运行预测；预测与观测并排对比，可播放动画；区域平均和单点时间曲线；
   CSI/POD/FAR/FSS、RMSE、相关系数等分时效检验，并与持续性基准比较。前端库和底图都在本地，离线可用。
-- **可移植**：Docker 一条命令部署（CPU / GPU），或用 `setup.sh` 直接安装；历史个例可从 NOAA 公开数据下载回算。
+- **实时与回算**：自动从 NOAA 公开数据（2022-12-13 至今，约 15–20 分钟延迟）下载葵花数据；网页上可查看数据可获取范围，
+  自选时段“获取数据并预测”。
+- **可移植**：Docker 一条命令部署（CPU / GPU），或用 `setup.sh` 直接安装。
 
 **部署和使用说明见 [docs/DEPLOY.md](docs/DEPLOY.md)。**
 
@@ -25,14 +28,11 @@ cp .env.example .env   # 设置 DATA_HOST_DIR、EARTHDATA_TOKEN 等
 docker compose up -d --build
 ```
 
-浏览器打开 `http://localhost:8000`。没有实时数据时，可以先回算一个历史个例：
+浏览器打开 `http://localhost:8000`。`pipeline` 容器会自动下载最新的葵花数据并预测；
+也可以在网页的“数据获取与预测”中选择任意时段，或用命令行：
 
 ```bash
-python3 tools/fetch_himawari.py 202306210300 202306210930 --step 30 --out ./data/himawari9
-```
-
-```bash
-docker compose run --rm pipeline tools/backfill.sh 202306210530 202306210930 30
+docker compose run --rm pipeline python tools/run_range.py 202306210530 202306210930
 ```
 
 ## 流程
@@ -62,8 +62,9 @@ requirements.txt        依赖（requirements-lock.txt 为实际测试通过的�
 nowcast/                核心库：模型加载、切块与融合、预测、观测、检验、绘图
 web/                    网页服务（FastAPI）与前端（Leaflet + ECharts，本地文件）
 code/                   流水线各步骤脚本
-tools/                  历史数据下载、回算、容器内定时器、静态演示导出（export_static.py、build_site.sh）
-site/data/              静态演示数据（GitHub Pages，由 .github/workflows/pages.yml 发布）
+tools/                  数据下载与按时段预测（run_range.py）、回算、容器内定时器、网站导出与更新
+                        （export_static.py、build_site.sh、site_update.sh）
+site/data/              网站的个例数据；实时数据由 .github/workflows/site.yml 每小时生成并发布
 bin/hisd2/              JMA 提供的 HSD → NetCDF 转换程序源码
 docs/DEPLOY.md          部署与使用说明
 modelconfig/            模型文件：model_unet.hdf5、scalerx.pkl、scalery.pkl、regions.npy（约 39 MB）

@@ -63,7 +63,8 @@ cd precipitation_nowcasting
 cp .env.example .env
 ```
 
-编辑 `.env`，至少设置 `DATA_HOST_DIR`（葵花原始数据目录）；需要观测检验时设置 `EARTHDATA_TOKEN`（见 §6.2）。
+编辑 `.env`：需要观测检验时设置 `EARTHDATA_TOKEN`（见 §6.2）。默认 `HIMAWARI_FETCH=aws`，
+实时数据自动从 NOAA 公开数据下载，不需要本地数据源；已有业务数据同步时，把 `HIMAWARI_FETCH` 留空并设置 `DATA_HOST_DIR`。
 
 ### 3.2 构建与启动
 
@@ -92,7 +93,8 @@ docker compose up -d
 启动后：
 
 - `web` 容器：网页服务，浏览器打开 `http://<服务器IP>:8000`
-- `pipeline` 容器：每 10 分钟（整 10 分后 2 分钟）运行一次三个步骤，替代 cron
+- `pipeline` 容器：每 10 分钟检查一次。`HIMAWARI_FETCH=aws` 时下载 NOAA 上最新的完整时次并预测（起报时刻为整点 / 半点，
+  葵花数据约 15–20 分钟延迟，即约 20–50 分钟内出最新预报）；留空时对 `DATA_HOST_DIR` 中的数据运行原流水线
 
 常用命令：
 
@@ -108,21 +110,16 @@ docker compose ps
 docker compose down
 ```
 
-### 3.3 历史个例（不需要实时数据，可用于演示和检验）
+### 3.3 任意时段（历史个例或最近几小时）
 
-先在宿主机下载原始数据（脚本只需 Python 3，无其他依赖；`--out` 与 `.env` 中的 `DATA_HOST_DIR` 一致）：
-
-```bash
-python3 tools/fetch_himawari.py 202306210300 202306210930 --step 30 --out ./data/himawari9
-```
-
-然后回算：
+最简单的是在网页上操作：“数据获取与预测”中选择起止起报时刻，点“获取数据并预测”（见 §7）。命令行等价操作：
 
 ```bash
-docker compose run --rm pipeline tools/backfill.sh 202306210530 202306210930 30
+docker compose run --rm pipeline python tools/run_range.py 202306210530 202306210930
 ```
 
-刷新网页即可在“起报时间”中选择这些时次。
+会自动下载所需的葵花数据（每个起报时刻需要前 2.5 小时的 6 个时次）、转换、合成输入并预测，已有的结果会跳过。
+葵花 9 号数据从 2022-12-13 起可用；一次最多 48 个起报时刻（`--max-issues` 可改）。刷新网页即可选择这些时次。
 
 ## 4. 方式 B：直接安装（Linux）
 
@@ -145,7 +142,13 @@ sudo apt-get install -y gcc make bzip2 libnetcdf-dev python3-venv
 ./run_web.sh
 ```
 
-定时任务（`crontab -e`）：
+定时任务（`crontab -e`），二选一。自动从 NOAA 下载最新数据并预测：
+
+```
+*/10 * * * * cd /path/to/precipitation_nowcasting && . ./cf1.sh > /dev/null && $pypath tools/run_range.py --latest --hours 1 --prune-downloaded >> logs/realtime.log 2>&1
+```
+
+或对 `DATA_DIR` 中由其他程序同步的数据运行原流水线：
 
 ```
 */10 * * * * /path/to/precipitation_nowcasting/run_all.sh >> /path/to/precipitation_nowcasting/logs/cron.log 2>&1
@@ -192,7 +195,8 @@ sudo systemctl enable --now nowcast-web
 
 - 气象部门通过 HimawariCast / CMACast 等渠道接收的业务数据；
 - JAXA P-Tree（注册后可获取 HSD）；
-- NOAA 在 AWS 上的公开数据 `noaa-himawari9`（`tools/fetch_himawari.py` 使用的来源），可用于历史回算，也可近实时同步。
+- NOAA 在 AWS 上的公开数据 `noaa-himawari9`：无需账号，2022-12-13 至今，最新时次约 15–20 分钟后可用。
+  网页的“数据获取与预测”、`tools/run_range.py`、`HIMAWARI_FETCH=aws` 和 GitHub Actions 实时网站都用这个来源。
 
 如果数据源的目录结构不同，写一个同步脚本把文件链接 / 复制到上述结构即可，流水线只认目录和文件名中的波段、分段信息。
 
@@ -208,6 +212,8 @@ sudo systemctl enable --now nowcast-web
   | `early`（默认） | 约 4 小时 | 准实时检验 |
   | `late` | 约 14 小时 | 次日检验 |
   | `final` | 约 3.5 个月 | 精度最高，历史个例检验 |
+
+  文件版本（如 V07B、V07C）随时段不同，程序从目录列表中自动识别；需要固定版本时设置 `IMERG_VERSION`。
 
   需要 NASA Earthdata 令牌（不需要密码）：
   1. 登录 <https://urs.earthdata.nasa.gov>（没有账号先免费注册）；
@@ -241,6 +247,11 @@ sudo systemctl enable --now nowcast-web
 ![网页概览](images/web_overview.png)
 
 1. **起报时间 t**：最后一个输入时次（UTC，括号内为北京时）。输入为 t−150 min … t，预报为 t+30 … t+180 min。
+   勾选“跟随最新起报”后，有新的预测时自动切换过去（配合实时运行使用）。
+   **数据获取与预测**：显示葵花数据和观测当前可获取的范围（例如葵花最新 13:00、IMERG Early 最新 07:30，
+   即起报 ≤ 04:30 可完整检验）。选择起止起报时刻（UTC，整点或半点），或点“最新”“最近 3 小时”“最近可检验”，
+   再点“获取数据并预测”：服务器自动下载所需数据并预测，显示进度，完成后切换到新结果。一次只运行一个任务；
+   服务对外公开时可设置 `ENABLE_JOBS=0` 关闭此功能。
 2. **预测模式**：单区域 / 全区域平滑融合 / 原 16 块拼接。切换后自动运行（已有结果直接读取）。
 3. **区域**：下拉选择默认区域或原 16 个分区，也可在地图上点击（以点击处为中心选 128×128），或直接输入南界、西界。
    单区域模式下即预测区域；全区域模式下用作检验和时间序列的统计区域。
@@ -258,21 +269,35 @@ sudo systemctl enable --now nowcast-web
 
 ![拼接边界对比](images/seam_compare.png)
 
-### 7.1 静态演示网站（GitHub Pages）
+### 7.1 GitHub Pages 网站（近实时 + 个例）
 
-GitHub Pages 只能托管静态文件，不能运行模型和 Python 服务。因此演示网站使用同一套前端，读取预先导出的结果：
-可以切换起报时间、三种模式、17 个预设区域，查看预测与观测对比、动画和全部检验图表；
-不能在线运行新的预测、选任意区域、查询单点时间序列或下载 NetCDF。
+地址：<https://blissful-jasper.github.io/precipitation_nowcasting/>
 
-当前演示：<https://blissful-jasper.github.io/precipitation_nowcasting/>（2023-06-21 个例，9 个起报时刻）。
+GitHub Pages 只能托管静态文件，不能运行模型。网站用同一套前端读取预先算好的结果，计算由 GitHub Actions
+（`.github/workflows/site.yml`，公开仓库免费）完成：
 
-**首次启用**（只需一次）：仓库 **Settings → Pages → Build and deployment → Source** 选 **GitHub Actions**。
-之后每次 `site/data/` 或前端有改动并推送到 `main`，`.github/workflows/pages.yml` 会自动发布；也可在 Actions 页面手动运行。
+- **每小时自动更新**：从 NOAA 下载最新的葵花数据并预测，导出最近 24 小时的起报时刻；GPM IMERG Early 发布后
+  （约 4–5 小时）自动补上检验。最新预报大约在观测后 30–90 分钟出现在网站上（葵花数据延迟 + 每小时一次 + 运行约 10 分钟；
+  GitHub 的定时任务有时会再延迟几十分钟）。勾选“跟随最新起报”可自动切换到最新结果。
+- **回算任意时段**：仓库 **Actions → Update site → Run workflow**，填写起止起报时刻（UTC，`YYYYmmddHHMM`，整点或半点，
+  最多 48 个），约 10–30 分钟后出现在网站上，并一直保留。
+- **个例**：`site/data/` 中的 2023-06-21（随仓库提交，始终保留）。
+
+网站上可以切换起报时间、三种模式、17 个预设区域，查看预测与观测对比、动画和全部检验图表；
+不能现场运行预测、选任意区域、查询单点时间序列或下载 NetCDF（这些用自己部署的完整版）。
+
+**首次启用**：
+1. 仓库 **Settings → Pages → Build and deployment → Source** 选 **GitHub Actions**；
+2. **Settings → Secrets and variables → Actions → New repository secret**，名称 `EARTHDATA_TOKEN`，值为 Earthdata 令牌
+   （§6.2；令牌约 60 天过期，过期后更新这里）。没有时网站只显示预测，不显示检验。
+
+实时结果保存在 Actions 缓存中（`rt-state-*`，每次运行替换）。缓存丢失时（例如 7 天没有运行）从下一次运行重新累积。
+仓库 60 天没有提交时，GitHub 会暂停定时任务，在 Actions 页面重新启用即可。
 
 > - 私有仓库使用 Pages 需要 GitHub Pro / Team 等付费计划；免费账号需要把仓库设为公开才能启用。
 > - **Pages 网站是公开的**（即使仓库是私有的），任何人拿到地址都能访问。网站中只有预测和观测图像、检验结果，不包含模型文件和代码。
 
-**更新演示数据**（例如换成新的个例）：
+**更换个例数据**（`site/data/`）：
 
 1. 启动完整版网页服务，并准备好要展示的起报时刻（模型输入和观测）；
 2. 导出（只依赖 Python 标准库；缺少的预测会由服务自动运行）：
@@ -301,6 +326,8 @@ tools/build_site.sh _site && python3 -m http.server -d _site 8080
 - 网页在 Chromium 中各功能可用，无前端报错。
 - IMERG Early 观测（2023-06-21）下载、裁剪、插值和网页检验。
 - 静态演示网站：导出、组装，并用普通静态文件服务器在 Chromium 中测试各项操作，无报错、无缺失文件。
+- 实时数据（2026-12-04）：从 NOAA AWS 下载最新时次并预测（单个起报时刻约 2 分钟，含下载 6 个时次）；
+  网页“数据获取与预测”任务；IMERG V07C 文件的自动识别与检验；`tools/site_update.sh` 的实时更新与导出。
 - 模型（Keras 2.4 保存）在 TF 2.22 下通过 tf_keras 正确加载；scaler（scikit-learn 1.3 保存）在 1.9 下正确读取。
 
 未测试：GPU 镜像的实际运行（构建方式与 CPU 版相同，只多安装 CUDA 库）、Windows / macOS、实时数据接入。

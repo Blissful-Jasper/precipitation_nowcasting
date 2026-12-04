@@ -12,12 +12,18 @@ services:
     ports:
       - "${WEB_PORT:-8000}:8000"
     volumes:
+      - ${DATA_HOST_DIR:-./data/himawari9}:/data
       - ${MODEL_HOST_DIR:-./modelconfig}:/models:ro
       - ${WORK_HOST_DIR:-./work}:/work
     environment:
       OBS_SOURCE: ${OBS_SOURCE:-imerg}
       IMERG_RUN: ${IMERG_RUN:-early}
       EARTHDATA_TOKEN: ${EARTHDATA_TOKEN:-}
+      # 网页上的“数据获取与预测”：ENABLE_JOBS=0 关闭（服务对外公开时建议关闭）
+      ENABLE_JOBS: ${ENABLE_JOBS:-1}
+      MAX_JOB_ISSUES: ${MAX_JOB_ISSUES:-48}
+      PRUNE_DOWNLOADED: ${PRUNE_DOWNLOADED:-1}
+      PRED_MODES: ${PRED_MODES:-single mosaic}
     restart: unless-stopped
 
   pipeline:
@@ -25,10 +31,13 @@ services:
     depends_on: [web]
     command: ["tools/loop.sh"]
     volumes:
-      - ${DATA_HOST_DIR:-./data/himawari9}:/data:ro
+      - ${DATA_HOST_DIR:-./data/himawari9}:/data
       - ${MODEL_HOST_DIR:-./modelconfig}:/models:ro
       - ${WORK_HOST_DIR:-./work}:/work
     environment:
+      # aws：自动下载 NOAA 公开的最新葵花数据并预测；留空：使用 DATA_HOST_DIR 中由其他程序同步的数据
+      HIMAWARI_FETCH: ${HIMAWARI_FETCH:-aws}
+      PRUNE_DOWNLOADED: ${PRUNE_DOWNLOADED:-1}
       PRED_MODES: ${PRED_MODES:-single mosaic}
       CURRENT_TIME: ${CURRENT_TIME:-}
       PLOT_FIGURES: ${PLOT_FIGURES:-0}
