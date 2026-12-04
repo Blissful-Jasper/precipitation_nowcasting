@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>葵花 9 号降水短临预报</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>葵花 9 号红外亮温 · 0–3 小时降水短临预报</h1>
+  <div id="status" class="status">加载中…</div>
+</header>
+
+<div class="layout">
+  <aside id="panel">
+    <section>
+      <label for="issue">起报时间（UTC）</label>
+      <select id="issue"></select>
+      <div class="hint" id="issueHint"></div>
+    </section>
+
+    <section>
+      <div class="label">预测模式</div>
+      <label class="radio"><input type="radio" name="mode" value="single" checked> 单区域 128×128</label>
+      <label class="radio"><input type="radio" name="mode" value="mosaic"> 全区域拼接（平滑融合）</label>
+      <label class="radio"><input type="radio" name="mode" value="legacy"> 全区域拼接（原 16 块，无融合）</label>
+      <div class="hint" id="modeHint"></div>
+    </section>
+
+    <section>
+      <div class="label" id="regionLabel">预测区域</div>
+      <select id="preset"></select>
+      <div class="row">
+        <label>南界 <input type="number" id="lat0" step="0.1" min="0" max="32.3"></label>
+        <label>西界 <input type="number" id="lon0" step="0.1" min="100" max="132.3"></label>
+      </div>
+      <div class="hint" id="regionHint">也可以在地图上点击，以点击处为中心选择 128×128（12.8°）区域。</div>
+    </section>
+
+    <section>
+      <div class="label">点击地图时</div>
+      <label class="radio"><input type="radio" name="click" value="region" checked> 选择区域</label>
+      <label class="radio"><input type="radio" name="click" value="point"> 查看单点时间序列</label>
+    </section>
+
+    <button id="runBtn" class="primary">运行 / 显示预测</button>
+
+    <section>
+      <div class="label">预报时效 <span id="leadLabel" class="lead-label"></span></div>
+      <input type="range" id="lead" min="0" max="5" value="0">
+      <div class="row">
+        <button id="playBtn">▶ 播放</button>
+        <label class="check"><input type="checkbox" id="showTbb"> 叠加卫星亮温 B13</label>
+      </div>
+      <label class="check"><input type="checkbox" id="showTiles"> 显示切块边界</label>
+      <label class="check"><input type="checkbox" id="osm"> 在线底图（OpenStreetMap，需联网）</label>
+    </section>
+
+    <section>
+      <label for="thr">检验阈值</label>
+      <select id="thr"></select>
+      <div class="hint" id="obsHint"></div>
+    </section>
+
+    <section>
+      <a id="downloadLink" href="#" class="disabled">下载预测 NetCDF</a>
+      <a href="api/docs" target="_blank">API 文档</a>
+    </section>
+  </aside>
+
+  <main>
+    <div class="maps">
+      <div class="map-box"><div class="map-title">预测 <span id="predTime"></span></div><div id="mapPred" class="map"></div></div>
+      <div class="map-box"><div class="map-title">观测 <span id="obsTime"></span></div><div id="mapObs" class="map"></div></div>
+    </div>
+    <div id="legend" class="legend"></div>
+
+    <div class="charts">
+      <div class="chart-box"><div id="chartSeries" class="chart"></div></div>
+      <div class="chart-box"><div id="chartCat" class="chart"></div></div>
+      <div class="chart-box"><div id="chartCont" class="chart"></div></div>
+      <div class="chart-box"><div id="chartPoint" class="chart"></div></div>
+    </div>
+
+    <div class="table-box">
+      <div class="label">分时效检验（统计区域 <span id="statBox"></span>）</div>
+      <table id="scoreTable"></table>
+      <div class="hint">CSI(TS)=命中/(命中+漏报+空报)，POD=命中率，FAR=空报率，FSS 为 0.5°邻域分数技巧评分；
+        “持续性”为把起报前最后一次观测保持不变的基准预报，模型优于它才说明有外推之外的预报能力。</div>
+    </div>
+  </main>
+</div>
+
+<div id="busy" class="busy hidden"><div class="spinner"></div><div id="busyText">计算中…</div></div>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="vendor/echarts/echarts.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

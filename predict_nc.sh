@@ -1,120 +1,64 @@
 #!/bin/bash
+# 步骤 3：用步骤 2 生成的模型输入做未来 3 小时降水预测，并出图。
 
-#source /home/gaby/.bashrc
-#export LD_LIBRARY_PATH=/home/gaby/libraries/netcdf_4.2.1.1/lib:$LD_LIBRARY_PATH
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cf1.sh"
 
-source "/DatadiskExt/xpji/jxp_deeplearn_model_code/cf1.sh"
-
-
-
-
-
-if [ ! -d "$time_log3" ]; then
-  mkdir -p "$time_log3"
-fi
-
-if [ ! -d "$model_predict_path" ]; then
-  mkdir -p "$model_predict_path"
-fi
-
+time_file2="$time_log2/current_time_02.txt"
 time_file3="$time_log3/current_time_03.txt"
-python_output="$time_log3/python_output_03.log"
+python_output_03="$time_log3/python_output_03.log"
 
-declare -A finish_predict_files
+resolve_run_time "$time_file3" || exit 0
+current_time_rounded="$RUN_TIME"
+echo "Current Time: $current_time_rounded"
 
+start_time=$(date -d "$current_time_rounded - $start_hour hour" +"%Y%m%d %H%M")
+input_start=$(date -d "$start_time" +"%Y%m%d_%H%M")
+input_end=$(date -d "$start_time + 150 min" +"%Y%m%d_%H%M")
 
-predict_files() {
-  local model_input_path="$1"
-  local start_time="$2"
-  local python_output="$3"
-  local model_pred_script="$model_pred_script"
-  local scaler_x_path="$scaler_x_path"
-  local model_path="$model_path"
-  local scaler_y_path="$scaler_y_path"
-  local model_predict_path="$model_predict_path"
-  
-  # Construct the expected file name based on the start_time
-  start_time_formatted=$(date -d "$start_time" +"%Y%m%d_%H%M")
-  end_time_formatted=$(date -d "$start_time + 150 minutes" +"%Y%m%d_%H%M")
-  echo "start_time_formatted: $start_time_formatted"
-  echo "end_time_formatted: $end_time_formatted"
-  
-  pre_start=$(date -d "$start_time + 180 minutes" +"%Y%m%d_%H%M")
-  pre_end=$(date -d "$start_time + 330 minutes" +"%Y%m%d_%H%M")
-  expected_file="${model_input_path}/Model_input_${start_time_formatted}-${end_time_formatted}_FLDK_R100.nc"
-  output_file="${model_predict_path}${input_dir}/NC_Pred_${pre_start}-${pre_end}_R100_f30.nc"
-  echo "$output_file"
-  # Check if the expected file exists
-  if [ -f "$expected_file" ]; then
-    echo "The model input is prepared: $expected_file"
-    $pypath "$model_pred_script" \
-      --sat_path "$expected_file" \
-      --scaler_x_path "$scaler_x_path" \
-      --model_path "$model_path" \
-      --scaler_y_path "$scaler_y_path" \
-      --output_path "$model_predict_path" > "$python_output" 2>&1
-    echo "$model_predict_path"
-   
-    if grep -q "saved" "$python_output"; then
-      echo 'Predict finish'
-      $pypath "$plot_script" --input_file "$output_file"
-      return 0  # Success
-      
-    else
-      echo 'Prediction failed. No "saved" keyword found in the output.'
-      return 1  # Failure
-    fi
-  else
-    echo "Error: File $expected_file not found."
-    return 1  # Failure
-  fi
+# 输入按输入起始日期分目录
+expected_file="${model_input_path}/${input_start:0:8}/Model_input_${input_start}-${input_end}_FLDK_R100.nc"
+
+mode_args=()
+for m in $PRED_MODES; do mode_args+=(--mode "$m"); done
+
+advance() {
+  local next_time
+  next_time=$(date -d "$current_time_rounded + 10 min" +"%Y%m%d %H%M")
+  echo "$next_time" > "$time_file3"
+  echo "Next Start Time: $next_time"
 }
 
-
-if [ -f "$time_file3" ]; then
-  current_time_rounded=$(cat "$time_file3")
-  echo "Current Time: $current_time_rounded"
-
-  start_time=$(date -d "$current_time_rounded - $start_hour hour" +"%Y%m%d %H%M")  
-  echo "Model input Start Time: $start_time"
-  end_time=$(date -d "$current_time_rounded - $end_min min" +"%Y%m%d %H%M")
-  echo "Model input end Time: $(date -d "$current_time_rounded - 30 min" +"%Y%m%d %H%M")"
-  input_dir=$(date -d "$start_time" +"%Y%m%d")
-  echo "input_dir: $input_dir"
-
-  python_output_03="$time_log3/python_output_03.log"
-  
-  if predict_files "$model_input_path/$input_dir" "$start_time" "$python_output_03"; then
-    next_time=$(date -d "$end_time + 20 min" +"%Y%m%d %H%M")  
-    echo "Next Start Time: $next_time"
-    echo "$next_time" > "$time_file3"
-  else
-    echo "Predict is not finish. Retaining the current time."
+if [ ! -f "$expected_file" ]; then
+  echo "Model input not ready: $expected_file"
+  # 若步骤 2 已越过该时次（说明它放弃了这个时次），这里也跳过，避免永久卡住
+  if [ -f "$time_file2" ] && [[ "$(cat "$time_file2")" > "$current_time_rounded" ]]; then
+    echo "Step 2 has moved past $current_time_rounded, skipping."
+    advance
   fi
-  
-else
-  echo "Using Default Time: $current_time"
-  current_minute=$(date -d "$current_time" +%M)
-  current_minute_rounded=$(( (current_minute ) / 10 * 10 ))
-  current_minute_formatted=$(printf "%02d" "$current_minute_rounded")
-  current_time_rounded=$(date -d "$current_time" +"%Y%m%d %H${current_minute_formatted}")
-  start_time=$(date -d "$current_time_rounded - $start_hour hour" +"%Y%m%d %H%M")
-  echo "Model input Start Time: $start_time"
-  end_time=$(date -d "$current_time_rounded - $end_min min" +"%Y%m%d %H%M")
-  echo "Model input end Time: $(date -d "$current_time_rounded - 30 min" +"%Y%m%d %H%M")"
-  input_dir=$(date -d "$start_time" +"%Y%m%d")
-  echo "input_dir: $input_dir"
-  python_output_03="$time_log3/python_output_03.log"
-  
-  if predict_files "$model_input_path/$input_dir" "$start_time" "$python_output_03"; then
-    next_time=$(date -d "$end_time + 20 min" +"%Y%m%d %H%M")  
-    echo "Next Start Time: $next_time"
-    echo "$next_time" > "$time_file3"
-  else
-    echo "Predict is not finish. Retaining the current time."
-  fi
-
- 
+  exit 1
 fi
 
+echo "Model input: $expected_file (modes: $PRED_MODES)"
+if "$pypath" "$model_pred_script" \
+    --sat_path "$expected_file" \
+    --scaler_x_path "$scaler_x_path" \
+    --model_path "$model_path" \
+    --scaler_y_path "$scaler_y_path" \
+    --region_path "$region_path" \
+    --lat0 "$SINGLE_LAT0" --lon0 "$SINGLE_LON0" \
+    "${mode_args[@]}" \
+    --output_path "$model_predict_path" > "$python_output_03" 2>&1; then
+  grep '^OUTPUT ' "$python_output_03" | cut -d' ' -f2- | while read -r output_file; do
+    echo "Predict finish: $output_file"
+    if [ "$PLOT_FIGURES" = "1" ]; then
+      "$pypath" "$plot_script" --input_file "$output_file" --fig_dir "$fig_path" \
+        || echo "Plot failed (prediction is kept)."
+    fi
+  done
+  advance
+  exit 0
+fi
 
+echo "Prediction failed, retaining the current time. See $python_output_03:"
+tail -n 20 "$python_output_03"
+exit 1

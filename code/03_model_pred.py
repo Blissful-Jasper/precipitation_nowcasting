@@ -4,240 +4,66 @@
 Created on Tue Aug 15 22:43:51 2023
 
 @author: xpji
+
+步骤 3：读取 6 个时次（3 小时）的葵花亮温，用 U-Net 预测随后 6 个时次（3 小时，间隔 30 分钟）的降水。
+
+预测模式（--mode，可重复指定多个）：
+  single  单个 128×128 区域，左下角由 --lat0/--lon0 指定（默认 24N, 116E，与原业务一致）
+  mosaic  全区域 0–45°N, 100–145°E，重叠滑窗 + 余弦权重融合，无拼接边界
+  legacy  原 regions.npy 16 块直接拼接（有拼接边界，仅用于对比）
+
+输出：<output_path>/<YYYYMMDD>/NC_Pred_<t0>-<t5>_R100_f30_<tag>.nc
+每个输出打印一行 'OUTPUT <path>'，全部成功时退出码 0。
 """
-
-
-
-import os
-import xarray as xr
-import tensorflow as tf
-import numpy as np
-import joblib
-from scipy.ndimage import distance_transform_edt
-# from skimage.util.shape import view_as_windows
-import pandas as pd
-from datetime import datetime
-import metpy.calc as mpcalc
 import argparse
+import os
+import sys
 
-class model_pred:
-    def __init__(self,sat_path,  scaler_x_path, model_path, scaler_y_path, output_path):
-        
-        self.scaler_x_path = scaler_x_path
-        self.model_path = model_path
-        self.scaler_y_path = scaler_y_path
-       
-        self.output_path = output_path
-        self.sat_path = sat_path
-        self.sat_data = xr.open_dataset(self.sat_path).sortby('lat')
-        
-        
-        self.model = tf.keras.models.load_model(self.model_path, compile=False)
-        self.scaler_x = joblib.load(self.scaler_x_path)
-        self.scaler_y = joblib.load(self.scaler_y_path)
-        
-    def fill_nans(self, data_matrix):
-        indices = distance_transform_edt(
-            np.isnan(data_matrix), return_distances=False, return_indices=True
-        )
-        return data_matrix[tuple(indices)]
-    
-    def assert_is_real_number(self, input_variable):
-        return
-    
-    def assert_is_not_nan(self, input_variable):
-        self.assert_is_real_number(input_variable)
-        if np.isnan((input_variable)).any():
-            raise ValueError('Input variable is NaN.')
-    
-    def assert_is_greater(self, input_variable, base_value, allow_nan=False):
-        self.assert_is_not_nan(base_value)
-        mask = np.logical_and(input_variable < base_value, ~np.isnan(input_variable))
-        if np.logical_not(mask).all():
-            return input_variable
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-        input_variable[mask] = np.nan
-        filled_data = self.fill_nans(input_variable)
-        if np.isnan(filled_data).any():
-            raise ValueError("NaN values still exist after interpolation.")
-        return filled_data
-    
-    def create_samples(self, x):
-        trainX = []
-        n_past = 6
-        n_future = 6
+import numpy as np  # noqa: E402
 
-        if len(x) >= n_past + n_future:
-            for i in range(n_past, len(x) - n_future + 1):
-                trainX.append(x[i - n_past:i])
-            trainX = np.array(trainX)
-            # print('trainX shape == {}.'.format(trainX.shape))
-        else:
-            print("Insufficient data length for creating samples.")
-        return trainX
-    
-    def reshape_x(self, trainX):
-        trainx = np.transpose(trainX, (0, 2, 3, 1, 4))
-        x_data = []
-
-        for i in range(trainx.shape[-2]):
-            for j in range(trainx.shape[-1]):
-           #     print(i, j)
-                x_data.append(trainx[:,:,:,i,j])
-
-        x_data = np.array(x_data)
-        x_data = np.transpose(x_data,(1,2,3,0))
-        return x_data
-    
-    def reshape_input_x(self, input_x):
-        if len(input_x) < 6:
-            raise ValueError("输入数据长度不够")
-        elif len(input_x) == 6:
-            trainX = np.expand_dims(input_x[:6], axis=0)
-            trainx = np.transpose(trainX, (0, 2, 3, 1, 4))
-            x_data = []
-
-            for i in range(trainx.shape[-2]):
-                for j in range(trainx.shape[-1]):
-            #        print(i, j)
-                    x_data.append(trainx[:, :, :, i, j])
-
-            x_data = np.array(x_data)
-            x_data = np.transpose(x_data,(1,2,3,0))
-        else:
-            past = 6
-            data_split = []
-            for k in range(0,len(input_x)-past+1):
-                # print([k,k+past])
-                data_split.append(input_x[k:k+past])
-            data_split = np.array(data_split)
-
-            trainx = np.transpose(data_split, (0, 2, 3, 1, 4))
-            x_data = []
-
-            for i in range(trainx.shape[-2]):
-                for j in range(trainx.shape[-1]):
-                    # print(i, j)
-                    x_data.append(trainx[:, :, :, i, j])
-
-            x_data = np.array(x_data)
-            x_data = np.transpose(x_data,(1,2,3,0))
-        return x_data
-        
-    def scaler(self,x):
-        x_test = (self.scaler_x.transform(x.reshape(x.shape[0],-1))).reshape(x.shape)
-        return x_test
-        
-    def scaler_inverse(self, y_pred):
-        y_pred_inverse = self.scaler_y.inverse_transform(y_pred.reshape(y_pred.shape[0],-1)).reshape(y_pred.shape)
-        y_pred_ori = np.expm1(y_pred_inverse)
-        y_pred_ori[y_pred_ori<0] = 0
-        return y_pred_ori
-
-    def generate_new_time(self,time):
-    
-       time_str = [str(i) for i in pd.to_datetime(time)]
-       ss = [datetime.strptime(t, '%Y-%m-%d %H:%M:%S') for t in time_str]
-
-       interval = pd.Timedelta(minutes=30)
-       
-       new_time = pd.date_range(start=ss[0] + 6 * interval, end=ss[-1] + 6 * interval, freq=interval)
-
-       new_time_values = new_time.to_pydatetime()
-
-       return new_time_values
-    
-    def convert_time(self,time):
-        time_str = str(time)
-        # 将字符串转换为 Pandas 的 Timestamp 对象
-        timestamp = pd.Timestamp(time_str)
-        
-        # 使用 strftime() 方法自定义日期时间的格式
-        formatted_str = timestamp.strftime('%Y%m%d_%H%M')
-        
-        # print('转换后的格式化字符串：', formatted_str)
-        return str(formatted_str)
-    def convert_time2(self,time):
-        time_str = str(time)
-        # 将字符串转换为 Pandas 的 Timestamp 对象
-        timestamp = pd.Timestamp(time_str)
-        
-        # 使用 strftime() 方法自定义日期时间的格式
-        formatted_str = timestamp.strftime('%Y%m%d')
-        
-        # print('转换后的格式化字符串：', formatted_str)
-        return str(formatted_str)    
-        
-        
-    def predict(self):
-        
-
-        
-        
-        ds = self.sat_data.tbb.sel(lat=slice(24,36.79),
-                                  lon=slice(116,128.79))
-        time = ds.time.values
-        new_time = self.generate_new_time(time)
-        lat  = ds.lat 
-        lon  = ds.lon
-        # band = ds.band
-    
-        x =  self.assert_is_greater(ds, base_value=-1)
-        x_res   =  self.reshape_input_x(x)
-        print(x_res.shape)
-        x_scale =  self.scaler_x.transform(x_res.reshape(x_res.shape[0],-1)).reshape(x_res.shape)
-        
-        with tf.device('/gpu:0'):
-            y_pred = self.scaler_inverse(self.model.predict(x_scale))
-
-        data_vars = {'data': (['lat', 'lon', 'f_time'], y_pred[0])}
-        coords = { 'lat': lat, 'lon': lon, 'f_time': new_time}
-        ds_pred = xr.Dataset(data_vars, coords=coords)
-
-        ds_smooth = mpcalc.smooth_gaussian(ds_pred.data, 8).values
-
-        ds_all = xr.Dataset({'precip': ([ 'latitude','longitude','time', ], ds_smooth)},
-                            coords={'time': new_time,
-                                    'longitude': ds_pred.lon.data,
-                                    'latitude': ds_pred.lat.data,
-                                    
-                                    })
-        output_date_dir = os.path.join(self.output_path, self.convert_time2(new_time[0])) 
-        if not os.path.exists(output_date_dir):
-            os.makedirs(output_date_dir)
-
-        predict_output_path = os.path.join(output_date_dir, 
-                    'NC_Pred_'+self.convert_time(new_time[0])+'-'+self.convert_time(new_time[-1])+"_R100_f30.nc")
-        print(predict_output_path,'saved')
-        if not os.path.exists(predict_output_path):
-            
-            ds_all.to_netcdf(predict_output_path)
-            
-        
-        
-        
-  
-         
-        
-    
-def main(sat_path, scaler_x_path, model_path, scaler_y_path, output_path):
-        
-    predicter = model_pred(sat_path, scaler_x_path, model_path, scaler_y_path,output_path)
-    predicter.predict()
+from nowcast.config import DEFAULT_LAT0, DEFAULT_LON0  # noqa: E402
+from nowcast.forecast import MODES, run_forecast  # noqa: E402
+from nowcast.model import Predictor  # noqa: E402
 
 
+def main():
+    parser = argparse.ArgumentParser(description="Predict Himawari-9 data to precip")
+    parser.add_argument("--sat_path", required=True, help="model input Netcdf data")
+    parser.add_argument("--scaler_x_path", required=True, help="standard normolized for model input data")
+    parser.add_argument("--model_path", required=True, help="model save path")
+    parser.add_argument("--scaler_y_path", required=True, help="standard normolized inverse for model output data")
+    parser.add_argument("--output_path", required=True, help="prediction output path")
+    parser.add_argument("--mode", action="append", choices=MODES,
+                        help="prediction mode, may be repeated (default: single)")
+    parser.add_argument("--lat0", type=float, default=DEFAULT_LAT0, help="single mode: south boundary")
+    parser.add_argument("--lon0", type=float, default=DEFAULT_LON0, help="single mode: west boundary")
+    parser.add_argument("--stride", type=int, default=64, help="mosaic mode: tile stride in grid cells")
+    parser.add_argument("--region_path", default=None, help="legacy mode: regions.npy")
+    parser.add_argument("--overwrite", action="store_true")
+    args = parser.parse_args()
+    modes = args.mode or ["single"]
 
+    predictor = Predictor(args.model_path, args.scaler_x_path, args.scaler_y_path)
+    print(predictor.describe())
+    regions = None
+    if "legacy" in modes:
+        region_path = args.region_path or os.path.join(os.path.dirname(args.model_path), "regions.npy")
+        regions = np.load(region_path)
 
+    for mode in modes:
+        path, new = run_forecast(predictor, args.sat_path, args.output_path, mode=mode,
+                                 lat0=args.lat0, lon0=args.lon0, stride=args.stride,
+                                 regions=regions, overwrite=args.overwrite)
+        print(f"[{mode}] {path} {'saved' if new else 'already exists'}")
+        print(f"OUTPUT {path}")
+    return 0
 
 
 if __name__ == "__main__":
-    
-    parser = argparse.ArgumentParser(description="Predict Himawari-9 data to precip")
-    parser.add_argument("--sat_path",  type=str,  help="model input Netcdf data")
-    parser.add_argument("--scaler_x_path", type=str,  help="standard normolized for model input data")
-    parser.add_argument("--model_path", type=str,     help="model save path")
-    parser.add_argument("--scaler_y_path", type=str,  help="standard normolized inverse for model output data")
-    parser.add_argument("--output_path", type=str,    help="prediction output path")
-    args = parser.parse_args()
-    
-    main(args.sat_path, args.scaler_x_path, args.model_path, args.scaler_y_path, args.output_path)
+    try:
+        sys.exit(main())
+    except Exception as e:  # noqa: BLE001
+        print(f"Prediction failed: {type(e).__name__}: {e}")
+        sys.exit(1)

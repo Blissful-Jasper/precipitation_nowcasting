@@ -1,0 +1,42 @@
+# 复制为 config.local.sh 后按本机情况修改（config.local.sh 不会被提交）。
+# 未设置的项使用 cf1.sh 中的默认值（均相对于仓库目录）。
+
+# 原始葵花 HSD 数据目录，结构为 <YYYYMMDD>/<HHMM>/*.DAT.bz2
+# export DATA_DIR=/DatadiskExt/xpji/hia9
+
+# 模型目录，需包含 model_unet.hdf5、scalerx.pkl、scalery.pkl
+# export MODEL_DIR=/DatadiskExt/xpji/jxp_deeplearn_model_code/modelconfig
+
+# 中间文件、预测结果、日志的根目录（默认为仓库目录）
+# export WORK_DIR=/DatadiskExt/xpji/nowcast_work
+
+# 出图目录（默认 $WORK_DIR/figure）
+# export FIG_DIR=/var/www/nowcast/figure
+
+# Python 解释器（需已安装 requirements.txt 中的依赖）
+# export PYTHON=/home/xpji/.conda/envs/tf-g/bin/python
+
+# 历史回放：从指定 UTC 时刻开始；不设置则为实时模式（当前 UTC 时间）
+# export CURRENT_TIME="20230621 0600"
+
+# 指定使用的 GPU
+# export CUDA_VISIBLE_DEVICES=0
+
+# 预测模式（空格分隔）：single（单个 128×128 区域）mosaic（全区域平滑拼接）legacy（原 16 块拼接）
+# export PRED_MODES="single mosaic"
+# single 模式区域左下角
+# export SINGLE_LAT0=24.0
+# export SINGLE_LON0=116.0
+# 是否用 matplotlib 出静态 PNG（网页不依赖）
+# export PLOT_FIGURES=1
+
+# 观测（检验用）：imerg（NASA GPM IMERG，与训练标签一致，需 Earthdata 令牌）
+#               | cmorph（NOAA 公开数据，无需账号，约滞后数月）| local（OBS_DIR 中的标准格式文件）| none
+# export OBS_SOURCE=imerg
+# export IMERG_RUN=early          # early（约 4 小时延迟）| late（约 14 小时）| final（约 3.5 个月）
+# export EARTHDATA_TOKEN=...      # 令牌只放在本文件（已在 .gitignore 中），不要提交
+# export OBS_DIR=/data/obs
+
+# 网页服务
+# export WEB_HOST=0.0.0.0
+# export WEB_PORT=8000

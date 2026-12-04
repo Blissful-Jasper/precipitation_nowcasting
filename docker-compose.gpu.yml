@@ -1,0 +1,21 @@
+# GPU 覆盖文件：需要宿主机安装 NVIDIA 驱动和 nvidia-container-toolkit
+#   TF_VARIANT=gpu docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+
+services:
+  web:
+    <<: *gpu
+    build:
+      args:
+        TF_VARIANT: gpu
+    image: precip-nowcast:gpu
+  pipeline:
+    <<: *gpu
+    image: precip-nowcast:gpu
