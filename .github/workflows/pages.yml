@@ -18,12 +18,11 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
+# 上传与发布分为两个 job：在同一个 job 里紧接着发布时，刚上传的 artifact 有时还查不到
+# （deploy-pages 报 “No artifacts named github-pages were found”）。
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - name: Assemble site
@@ -32,5 +31,13 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4
