@@ -37,6 +37,17 @@ start_hour=${START_HOUR:-3}   # 模型输入窗口长度（小时）
 end_min=${END_MIN:-10}        # 输入窗口末端相对当前时刻的提前量（分钟）
 
 # ----------------------------------------------------------------------------
+# 预测设置
+# ----------------------------------------------------------------------------
+# 预测模式，空格分隔：single（单个 128×128 区域）、mosaic（全区域平滑拼接）、legacy（原 16 块直接拼接）
+PRED_MODES="${PRED_MODES:-single mosaic}"
+# single 模式区域左下角（默认与原业务一致）
+SINGLE_LAT0="${SINGLE_LAT0:-24.0}"
+SINGLE_LON0="${SINGLE_LON0:-116.0}"
+# 是否用 matplotlib 出静态图（网页展示不依赖这些图）
+PLOT_FIGURES="${PLOT_FIGURES:-1}"
+
+# ----------------------------------------------------------------------------
 # 目录
 # ----------------------------------------------------------------------------
 data_dir="${DATA_DIR:-$base_dir/data/himawari9}"   # 原始 HSD 数据，结构 <YYYYMMDD>/<HHMM>/*.DAT.bz2
@@ -51,6 +62,7 @@ bin_path="${BIN_DIR:-$base_dir/bin}"
 model_input_path="$work_dir/model_input_nc"
 model_predict_path="$work_dir/model_3hour_prediction"
 fig_path="${FIG_DIR:-$work_dir/figure}"
+obs_dir="${OBS_DIR:-$work_dir/obs}"
 
 # 日志
 time_log="$work_dir/time_log"
@@ -82,6 +94,10 @@ create_directory() {
     echo "Created directory: $1"
   fi
 }
+
+# 供 Python（nowcast 包、网页服务）读取的同名环境变量
+export WORK_DIR="$work_dir" MODEL_DIR="$model_dir" DATA_DIR="$data_dir" OBS_DIR="$obs_dir"
+export OBS_SOURCE="${OBS_SOURCE:-cmorph}"
 
 for _d in "$temp_path" "$temp_nc_path" "$model_input_path" "$model_predict_path" \
           "$fig_path" "$time_log" "$time_log2" "$time_log3"; do

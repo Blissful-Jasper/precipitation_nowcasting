@@ -1,0 +1,17 @@
+.git
+.venv
+**/__pycache__
+data/
+temp/
+temp_nc/
+model_input_nc/
+model_3hour_prediction/
+figure/
+obs/
+time_log*/
+logs/
+work/
+modelconfig/
+config.local.sh
+bin/hisd2/*.o
+bin/hisd2/hisd2netcdf

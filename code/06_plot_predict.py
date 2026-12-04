@@ -38,7 +38,7 @@ path  = input_file
 
 figpath = args.fig_dir
 
-output_folder = os.path.basename(path).split('_')[2]
+output_folder = os.path.basename(path).split('_')[2][:8]
 
 out_path =  os.path.join(figpath,output_folder)
 
@@ -54,7 +54,7 @@ time  = np.array( ds.time)
 formatted_times = [str(np.datetime_as_string(t, unit='m')).replace(':', '') for t in time]
 
 
-output_name = 'Precip_prediction_from_' + formatted_times[0] + '_to_' + formatted_times[-1] + '.png'
+output_name = os.path.basename(path).replace('NC_Pred_', 'Precip_prediction_').replace('.nc', '.png')
 
 
 # 创建一个包含6个子图的图形

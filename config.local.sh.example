@@ -21,3 +21,19 @@
 
 # 指定使用的 GPU
 # export CUDA_VISIBLE_DEVICES=0
+
+# 预测模式（空格分隔）：single（单个 128×128 区域）mosaic（全区域平滑拼接）legacy（原 16 块拼接）
+# export PRED_MODES="single mosaic"
+# single 模式区域左下角
+# export SINGLE_LAT0=24.0
+# export SINGLE_LON0=116.0
+# 是否用 matplotlib 出静态 PNG（网页不依赖）
+# export PLOT_FIGURES=1
+
+# 观测（检验用）：cmorph（NOAA 公开数据，自动下载，约滞后数月）| local（OBS_DIR 中的标准格式文件）| none
+# export OBS_SOURCE=cmorph
+# export OBS_DIR=/data/obs
+
+# 网页服务
+# export WEB_HOST=0.0.0.0
+# export WEB_PORT=8000

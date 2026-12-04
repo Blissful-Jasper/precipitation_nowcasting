@@ -14,12 +14,12 @@ echo "Current Time: $current_time_rounded"
 start_time=$(date -d "$current_time_rounded - $start_hour hour" +"%Y%m%d %H%M")
 input_start=$(date -d "$start_time" +"%Y%m%d_%H%M")
 input_end=$(date -d "$start_time + 150 min" +"%Y%m%d_%H%M")
-pre_start=$(date -d "$start_time + 180 min" +"%Y%m%d_%H%M")
-pre_end=$(date -d "$start_time + 330 min" +"%Y%m%d_%H%M")
 
-# 输入按输入起始日期分目录，预测结果按预报起始日期分目录（跨日时两者不同）
+# 输入按输入起始日期分目录
 expected_file="${model_input_path}/${input_start:0:8}/Model_input_${input_start}-${input_end}_FLDK_R100.nc"
-output_file="${model_predict_path}/${pre_start:0:8}/NC_Pred_${pre_start}-${pre_end}_R100_f30.nc"
+
+mode_args=()
+for m in $PRED_MODES; do mode_args+=(--mode "$m"); done
 
 advance() {
   local next_time
@@ -38,17 +38,23 @@ if [ ! -f "$expected_file" ]; then
   exit 1
 fi
 
-echo "Model input: $expected_file"
+echo "Model input: $expected_file (modes: $PRED_MODES)"
 if "$pypath" "$model_pred_script" \
     --sat_path "$expected_file" \
     --scaler_x_path "$scaler_x_path" \
     --model_path "$model_path" \
     --scaler_y_path "$scaler_y_path" \
-    --output_path "$model_predict_path" > "$python_output_03" 2>&1 \
-   && [ -f "$output_file" ]; then
-  echo "Predict finish: $output_file"
-  "$pypath" "$plot_script" --input_file "$output_file" --fig_dir "$fig_path" \
-    || echo "Plot failed (prediction is kept)."
+    --region_path "$region_path" \
+    --lat0 "$SINGLE_LAT0" --lon0 "$SINGLE_LON0" \
+    "${mode_args[@]}" \
+    --output_path "$model_predict_path" > "$python_output_03" 2>&1; then
+  grep '^OUTPUT ' "$python_output_03" | cut -d' ' -f2- | while read -r output_file; do
+    echo "Predict finish: $output_file"
+    if [ "$PLOT_FIGURES" = "1" ]; then
+      "$pypath" "$plot_script" --input_file "$output_file" --fig_dir "$fig_path" \
+        || echo "Plot failed (prediction is kept)."
+    fi
+  done
   advance
   exit 0
 fi

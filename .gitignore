@@ -12,6 +12,7 @@ temp_nc/
 model_input_nc/
 model_3hour_prediction/
 figure/
+obs/
 time_log/
 time_log2/
 time_log3/
@@ -25,3 +26,7 @@ modelconfig/
 __pycache__/
 *.pyc
 .venv/
+
+# docker
+.env
+work/

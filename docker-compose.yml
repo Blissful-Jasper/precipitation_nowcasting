@@ -1,0 +1,33 @@
+# 用法：
+#   cp .env.example .env   # 修改其中的目录
+#   docker compose up -d --build
+# GPU：docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+services:
+  web:
+    build:
+      context: .
+      args:
+        TF_VARIANT: ${TF_VARIANT:-cpu}
+    image: precip-nowcast:${TF_VARIANT:-cpu}
+    ports:
+      - "${WEB_PORT:-8000}:8000"
+    volumes:
+      - ${MODEL_HOST_DIR:-./modelconfig}:/models:ro
+      - ${WORK_HOST_DIR:-./work}:/work
+    environment:
+      OBS_SOURCE: ${OBS_SOURCE:-cmorph}
+    restart: unless-stopped
+
+  pipeline:
+    image: precip-nowcast:${TF_VARIANT:-cpu}
+    depends_on: [web]
+    command: ["tools/loop.sh"]
+    volumes:
+      - ${DATA_HOST_DIR:-./data/himawari9}:/data:ro
+      - ${MODEL_HOST_DIR:-./modelconfig}:/models:ro
+      - ${WORK_HOST_DIR:-./work}:/work
+    environment:
+      PRED_MODES: ${PRED_MODES:-single mosaic}
+      CURRENT_TIME: ${CURRENT_TIME:-}
+      PLOT_FIGURES: ${PLOT_FIGURES:-0}
+    restart: unless-stopped

@@ -19,7 +19,7 @@ echo "==> 创建虚拟环境 $VENV"
 python3 -m venv "$VENV"
 "$VENV/bin/pip" install -q --upgrade pip
 if [ "${CPU_ONLY:-0}" = "1" ]; then
-  sed 's/^tensorflow\[and-cuda\]/tensorflow-cpu/' requirements.txt > "$VENV/requirements-cpu.txt"
+  sed 's/^tensorflow\[and-cuda\]/tensorflow/' requirements.txt > "$VENV/requirements-cpu.txt"
   "$VENV/bin/pip" install -r "$VENV/requirements-cpu.txt"
 else
   "$VENV/bin/pip" install -r requirements.txt
